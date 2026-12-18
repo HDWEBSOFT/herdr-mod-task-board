@@ -1,0 +1,4 @@
+# editor support files Herdr writes into mod folders
+gpui-kit.d.ts
+herdr.d.ts
+jsconfig.json
