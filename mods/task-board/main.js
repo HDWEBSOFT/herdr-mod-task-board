@@ -162,6 +162,9 @@ export default class TaskBoard extends View {
       this.startMode = _props.detail.startMode ?? null;
       this.startInput = TextareaState.new({ rows: 9 });
       this.startEl = Textarea.new(this.startInput);
+      this.noteInput = TextareaState.new({ rows: 2 });
+      this.noteEl = Textarea.new(this.noteInput);
+      this.noteOpen = false;
       if (this.startMode) this.startInput.set_value(this.buildStartPrompt(_props.detail, this.startMode));
       return;
     }
@@ -623,6 +626,31 @@ export default class TaskBoard extends View {
     });
   }
 
+  // A person's note is input, not a work-state claim — the one write the board
+  // may do itself, since the agent that would carry it is often exactly who is
+  // missing. Atomic rewrite, same discipline the spec asks of agents.
+  async appendTaskNote(d, note) {
+    const path = `${d.root}/.tasks.md`;
+    let text;
+    try { text = await readTextFile(path, { on: d.machine ?? null }); } catch { text = null; }
+    if (text == null) return { error: ".tasks.md not found" };
+    const lines = text.replace(/\r\n/g, "\n").split("\n");
+    const idx = lines.findIndex((l) => l.replace(/\s+$/, "") === `### ${d.title}`);
+    if (idx === -1) return { error: "task not found — moved or renamed?" };
+    let end = lines.length;
+    for (let i = idx + 1; i < lines.length; i++) {
+      if (/^##/.test(lines[i])) { end = i; break; }
+    }
+    let ins = end;
+    while (ins > idx + 1 && lines[ins - 1].trim() === "") ins--;
+    const n = new Date();
+    const pad = (x) => String(x).padStart(2, "0");
+    const stamp = `${n.getFullYear()}-${pad(n.getMonth() + 1)}-${pad(n.getDate())} ${pad(n.getHours())}:${pad(n.getMinutes())}`;
+    lines.splice(ins, 0, `- ${stamp} — ${note.replace(/\n+/g, " ")}`, "");
+    await this.writeFile(d.machine ?? null, path, lines.join("\n"));
+    return { ok: true };
+  }
+
   buildStartPrompt(d, mode) {
     const ctx = (d.notes ?? []).join("\n").trim();
     const base = mode === "restart"
@@ -734,6 +762,38 @@ export default class TaskBoard extends View {
         .child(div().text_size(10).text_color(t.dim).child("hd-agent → pi → claude · new tab in the project's space")));
   }
 
+  noteRow(t, d) {
+    const busy = this.noteState === "busy";
+    const err = typeof this.noteState === "string" && this.noteState.startsWith("error:") ? this.noteState.slice(6) : null;
+    const done = this.noteState === "done";
+    return v_flex().gap(5).flex_none().pt(2)
+      .child(div().flex_none().rounded(6).bg(t.canvas).border(1).border_color(t.border).p(6)
+        .child(this.noteEl ?? div()))
+      .child(h_flex().gap(8).items_center().flex_none()
+        .child(h_flex().h(20).px(8).rounded(5).flex_none().items_center().cursor_pointer()
+          .text_size(10.5).text_color(busy ? t.dim : t.foreground).bg(t.selected)
+          .when(!busy, (el) => el.hover((x) => x.bg(t.hover)))
+          .on_click((e, cx) => {
+            cx.stop_propagation();
+            if (busy) return;
+            const note = this.noteInput.value().trim();
+            if (!note) { this.noteOpen = false; cx.notify(); return; }
+            this.noteState = "busy";
+            cx.notify();
+            cx.spawn(async (cx) => {
+              const r = await this.appendTaskNote(d, note);
+              this.noteState = r.error ? `error:${r.error}` : "done";
+              if (r.ok) this.noteInput.set_value("");
+              cx.notify();
+              if (r.ok) { this.noteOpen = false; cx.notify(); }
+            });
+          })
+          .child(busy ? "saving…" : done ? "saved ✓" : "save note"))
+        .when(Boolean(err), (el) => el.child(div().text_size(10.5).text_color(t.blocked).child(err)))
+        .child(div().text_size(10).text_color(t.dim)
+          .child("written into .tasks.md as a timestamped note — agents read it there")));
+  }
+
   detailView(t, d) {
     if (this.startMode) return this.startView(t, d);
     const close = (e, cx) => { cx.stop_propagation(); closeOverlay(props().overlay); };
@@ -806,8 +866,17 @@ export default class TaskBoard extends View {
             .child(div().text_size(11).child("▶"))
             .child("start");
         })()))
+        .child(h_flex().h(22).px(8).rounded(6).flex_none().items_center().gap(5).cursor_pointer()
+          .text_size(11).text_color(this.noteOpen ? t.foreground : t.muted)
+          .when(this.noteOpen, (el) => el.bg(t.selected))
+          .border(1).border_color(t.border)
+          .hover((x) => x.bg(t.hover))
+          .tooltip("Add a note to this task — waiting on someone, context to remember")
+          .on_click((e, cx) => { cx.stop_propagation(); this.noteOpen = !this.noteOpen; cx.notify(); })
+          .child("✎ note"))
         .child(div().flex_1())
-        .child(div().text_size(10).text_color(t.dim).child("click outside or Esc to close")));
+        .child(div().text_size(10).text_color(t.dim).child("click outside or Esc to close")))
+      .when(Boolean(this.noteOpen), (el) => el.child(this.noteRow(t, d)));
   }
 
   copyButton(t, key, label) {
