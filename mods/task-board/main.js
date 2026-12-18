@@ -651,6 +651,76 @@ export default class TaskBoard extends View {
     return { ok: true };
   }
 
+  // Moving is the owner's correction of shared state: block out of one section
+  // into another (created in canonical order when missing), done: set/cleared
+  // at the boundaries, and an audit line in the notes so agents reading the
+  // file later understand why the state looks unusual.
+  async moveTask(d, targetCol) {
+    const path = `${d.root}/.tasks.md`;
+    let text;
+    try { text = await readTextFile(path, { on: d.machine ?? null }); } catch { text = null; }
+    if (text == null) return { error: ".tasks.md not found" };
+    const lines = text.replace(/\r\n/g, "\n").split("\n");
+    const idx = lines.findIndex((l) => l.replace(/\s+$/, "") === `### ${d.title}`);
+    if (idx === -1) return { error: "task not found — moved or renamed?" };
+    let end = lines.length;
+    for (let i = idx + 1; i < lines.length; i++) {
+      if (/^##/.test(lines[i])) { end = i; break; }
+    }
+    const block = lines.splice(idx, end - idx);
+    while (block.length && block[block.length - 1].trim() === "") block.pop();
+
+    const n = new Date();
+    const pad = (x) => String(x).padStart(2, "0");
+    const stamp = `${n.getFullYear()}-${pad(n.getMonth() + 1)}-${pad(n.getDate())} ${pad(n.getHours())}:${pad(n.getMinutes())}`;
+
+    // meta adjustments in the block's meta zone (right after the heading)
+    const doneIdx = block.findIndex((l, i) => i > 0 && /^[-*]\s+done\s*:/.test(l));
+    if (targetCol === "Done" && doneIdx === -1) {
+      let metaEnd = 1;
+      while (metaEnd < block.length && /^[-*]\s+\w[\w-]*\s*:/.test(block[metaEnd])) metaEnd++;
+      block.splice(metaEnd, 0, `- done: ${stamp}`);
+    } else if (targetCol !== "Done" && doneIdx !== -1) {
+      block.splice(doneIdx, 1);
+    }
+    block.push("", `- ${stamp} — moved ${d.col} → ${targetCol} by user`, "");
+
+    // target section: append at its end, or create it in canonical order
+    const ORDER = ["Backlog", "Next", "Doing", "Blocked", "Done"];
+    let secLine = -1, secEnd = lines.length;
+    for (let i = 0; i < lines.length; i++) {
+      if (/^##\s+/.test(lines[i]) && !/^###/.test(lines[i])) {
+        if (lines[i].replace(/\s+$/, "") === `## ${targetCol}`) { secLine = i; }
+        else if (secLine !== -1) { secEnd = i; break; }
+      }
+    }
+    if (secLine !== -1) {
+      let ins = secEnd;
+      while (ins > secLine + 1 && lines[ins - 1].trim() === "") ins--;
+      lines.splice(ins, 0, "", ...block);
+    } else {
+      // create the section after the last existing earlier-canonical section
+      const want = ORDER.indexOf(targetCol);
+      let pos = lines.length;
+      let best = -1;
+      for (let i = 0; i < lines.length; i++) {
+        const m = /^##\s+(.+?)\s*$/.exec(lines[i]);
+        if (m && !lines[i].startsWith("###")) {
+          const o = ORDER.indexOf(m[1]);
+          if (o !== -1 && o < want) best = i;
+          if (o !== -1 && o > want && pos === lines.length && best !== -1) pos = i;
+        }
+      }
+      if (best !== -1 && pos !== lines.length) {
+        lines.splice(pos, 0, `## ${targetCol}`, "", ...block, "");
+      } else {
+        lines.push("", `## ${targetCol}`, "", ...block);
+      }
+    }
+    await this.writeFile(d.machine ?? null, path, lines.join("\n"));
+    return { ok: true };
+  }
+
   buildStartPrompt(d, mode) {
     const ctx = (d.notes ?? []).join("\n").trim();
     const base = mode === "restart"
@@ -842,6 +912,31 @@ export default class TaskBoard extends View {
       .when(Boolean(timing), (el) => el.child(timing))
       .when(Boolean(chip), (el) => el.child(h_flex().flex_none().child(chip)))
       .child(secs)
+      .child(h_flex().gap(5).items_center().flex_none()
+        .child(div().text_size(10).text_color(t.dim).flex_none().child("move to"))
+        .children(["Backlog", "Next", "Doing", "Blocked", "Done"].map((c) => {
+          const cur = c === d.col;
+          const moving = this.moveState === "busy";
+          return h_flex().h(20).px(7).rounded(5).flex_none().items_center().cursor_pointer()
+            .text_size(10.5).text_color(cur ? t.dim : moving ? t.dim : t.muted)
+            .when(cur, (el) => el.bg(t.selected))
+            .border(1).border_color(t.border)
+            .when(!cur && !moving, (el) => el.hover((x) => x.bg(t.hover).text_color(t.foreground)))
+            .tooltip(cur ? "already here" : `Move to ${c} (writes .tasks.md)`)
+            .on_click((e, cx) => {
+              cx.stop_propagation();
+              if (cur || moving) return;
+              this.moveState = "busy";
+              cx.notify();
+              cx.spawn(async (cx) => {
+                const r = await this.moveTask(d, c);
+                this.moveState = r.error ? `error:${r.error}` : "done";
+                cx.notify();
+                if (r.ok) closeOverlay(props().overlay);
+              });
+            })
+            .child(c);
+        })))
       .child(h_flex().gap(8).items_center().flex_none().pt(2)
         .child(this.detailCopyBtn(t, "dtitle", d.title, "title"))
         .child(this.detailCopyBtn(t, "dall", d.raw, "all (markdown)"))
