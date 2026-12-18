@@ -69,7 +69,9 @@ Rules:
   whenever the estimate changes.
 - **Blocked**: move the task to `## Blocked` and say why in the notes.
   Move it back to `## Doing` (and refresh `started:`) when unblocked.
-- **Done**: move the task to `## Done` and set `done:` to now. Do not remove
+- **Done**: move the task to `## Done` and set `done:` to now — BEFORE you
+  report completion, never after: the report is invisible on the user's board
+  if the file doesn't say it. Do not remove
   finished tasks — the board reads Done as history. Do not edit or delete other
   agents' tasks except when they are clearly abandoned.
 - **Cancelled**: work abandoned before completion belongs in `## Cancelled`
