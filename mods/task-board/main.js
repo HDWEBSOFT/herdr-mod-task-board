@@ -113,14 +113,34 @@ function wrapTip(text, width = 110, maxLines = 30) {
   return out.join("\n");
 }
 
+// The shell has no TextEncoder/btoa: UTF-8 encode by hand, then base64.
+function utf8Bytes(s) {
+  const bytes = [];
+  for (let i = 0; i < s.length; i++) {
+    let c = s.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) {
+      const c2 = s.charCodeAt(i + 1);
+      if (c2 >= 0xdc00 && c2 <= 0xdfff) {
+        c = 0x10000 + ((c - 0xd800) << 10) + (c2 - 0xdc00);
+        i++;
+      }
+    }
+    if (c < 0x80) bytes.push(c);
+    else if (c < 0x800) bytes.push(0xc0 | (c >> 6), 0x80 | (c & 0x3f));
+    else if (c < 0x10000) bytes.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 0x3f), 0x80 | (c & 0x3f));
+    else bytes.push(0xf0 | (c >> 18), 0x80 | ((c >> 12) & 0x3f), 0x80 | ((c >> 6) & 0x3f), 0x80 | (c & 0x3f));
+  }
+  return bytes;
+}
+
 function b64(s) {
   const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-  const bytes = new TextEncoder().encode(s);
+  const bytes = utf8Bytes(s);
   let out = "";
   for (let i = 0; i < bytes.length; i += 3) {
     const a = bytes[i], b = bytes[i + 1], c = bytes[i + 2];
-    out += chars[a >> 2] + chars[((a & 3) << 4) | (b >> 4)] +
-      (b === undefined ? "=" : chars[((b & 15) << 2) | (c >> 6)]) +
+    out += chars[a >> 2] + chars[((a & 3) << 4) | ((b >> 4) & 15)] +
+      (b === undefined ? "=" : chars[((b & 15) << 2) | ((c >> 6) & 3)]) +
       (c === undefined ? "=" : chars[c & 63]);
   }
   return out;
@@ -544,12 +564,20 @@ export default class TaskBoard extends View {
   }
 
   snippetBlock(t, text, copyKey, maxH) {
+    const copied = this.copiedKey === copyKey;
+    const doCopy = (e, cx) => {
+      cx.stop_propagation();
+      cx.write_to_clipboard(copyKey);
+      this.copiedKey = copyKey;
+      cx.notify();
+    };
     return v_flex().gap(4).flex_none()
       .child(h_flex().items_center().gap(6)
         .child(this.copyButton(t, copyKey, "copy"))
-        .child(div().text_size(10.5).text_color(t.dim).child(`${text.length} chars — paste anywhere`)))
+        .child(div().text_size(10.5).text_color(t.dim).child(`${text.length} chars — click the box to copy`)))
       .child(div().flex_none().max_h(maxH).overflow_y_scrollbar().mode("hover").rounded(6).bg(t.canvas)
-        .border(1).border_color(t.border).p(8).text_size(11).text_color(t.muted)
+        .border(1).border_color(copied ? t.done : t.border).p(8).text_size(11).text_color(t.muted)
+        .cursor_pointer().tooltip("Click to copy").on_click(doCopy)
         .child(text.length > 1200 ? text.slice(0, 1200) + "\n…" : text));
   }
 
