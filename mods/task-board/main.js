@@ -441,7 +441,11 @@ export default class TaskBoard extends View {
         .child(div().font_semibold().text_color(t.foreground).child(col.name))
         .child(div().text_color(t.dim).text_size(11.5).child(String(col.tasks.length))))
       .child(v_flex().flex_1().min_h(0).gap(6).px(2).overflow_y_scrollbar().mode("hover")
-        .children(col.tasks.map((item) => this.card(t, item.task, col.name, now, item.badge, item.machine, item.root, item.spaceId)))
+        .children((col.name === "Done"
+          // Done is history — the freshest on top, not file order (agents append).
+          ? [...col.tasks].sort((a, b) => (parseTs(b.task.meta.done) ?? 0) - (parseTs(a.task.meta.done) ?? 0))
+          : col.tasks
+        ).map((item) => this.card(t, item.task, col.name, now, item.badge, item.machine, item.root, item.spaceId)))
         .when(col.tasks.length === 0, (el) => el.child(div().p(8).text_size(11.5).text_color(t.dim).child("—"))));
   }
 
