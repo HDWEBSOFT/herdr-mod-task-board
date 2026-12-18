@@ -183,8 +183,9 @@ Key implementation details:
 - Column layout needs `.items_stretch()` on the board row: GPUI flex rows do
   not stretch children on the cross axis by default, and without it tall
   columns overflow the window in both directions instead of scrolling.
-- base64 for remote writes is implemented inline (30 lines) — the shell has no
-  `btoa`; test it against short inputs (0–3 bytes) and unicode.
+- base64 for remote writes is implemented inline — the shell has no
+  `TextEncoder` and no `btoa`: UTF-8-encode by hand (surrogate pairs
+  included), then encode. Test against short inputs (0–3 bytes) and unicode.
 
 ## Watch out
 
