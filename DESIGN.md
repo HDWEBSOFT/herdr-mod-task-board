@@ -1,0 +1,136 @@
+# Design notes — philosophy and decisions
+
+Why the task board is built the way it is. This file records the reasoning so
+future changes extend the system instead of accidentally dismantling it.
+
+## 1. The file is shared state, not a log
+
+`.tasks.md` is shared state between humans and agents. Both are legitimate
+writers — when their writes are disciplined.
+
+The user owns the task system; agents are the workers. The owner correcting
+wrong state is not a violation of the agents' write path — it is the owner's
+right. The board is therefore not a read-only monitor: it is **the human's
+write path** into the same medium the agents write.
+
+This was not the original design. v1 was strictly read-only ("one writer
+culture"). Practice disproved it: the moments a human most needs to write —
+the agent is dead, the state is wrong, a note must be left for whoever picks
+the task up next — are exactly the moments there is no agent to ask.
+
+## 2. Three disciplines keep shared writes safe
+
+1. **Spec-conformant, audited writes.** Every board write is an atomic
+   rewrite (write `.tmp`, rename) that preserves untouched content verbatim.
+   Mutations that change state record themselves *inside the file* —
+   `- 2026-12-18 16:20 — moved Done → Next by user` — so any future reader,
+   human or agent, understands why the state looks unusual. The audit trail
+   is enrichment, not noise: agents read it as context.
+2. **No auto-write. Ever.** Every mutation comes from a deliberate click.
+   The board never moves, corrects or "helpfully" rewrites anything on its
+   own, no matter how confident the heuristic. Derived states (below) are
+   *shown*, never written back.
+3. **Right channel per job.** Orchestration (spawn, nudge, message) for
+   *work actions*; direct file writes for *state corrections* (move, note).
+   Work is the agent's to do and to record. State correction is the owner's.
+   There is deliberately no full task editor in the board — the file is
+   plain text, real editors exist.
+
+## 3. The file cannot start work — orchestration can
+
+Agents don't watch the file. Moving a task to `## Doing` in an editor starts
+nothing; it only makes the file claim something false. So the board's
+**start** is not a file edit — it spawns an agent (`hc run`, adopted into the
+right space on the right machine via labels) with a prompt the user reviews
+and edits first. The prompt instructs the agent to move the task itself.
+The file stays honest because the worker writes it.
+
+The review-then-spawn order is deliberate: nothing is spent — no token, no
+terminal — until the human confirms. The click *is* the approval.
+
+## 4. No approval states — the click is the approval
+
+Research across agent-kanban products (Agentbits, Mastra Factory, Evergreen)
+converges on one insight: approval gates belong exactly where resources are
+about to be spent, and the act of moving work forward *is* the approval —
+recording it as separate state adds ceremony without adding safety.
+
+So: no `approved:` metadata, no Review column, no approval workflow in the
+spec. The pre-filled, editable start prompt *is* the gate. Rejected for now;
+revisit if agents ever pick tasks autonomously.
+
+## 5. Derived states: the board reconciles two worlds
+
+The file *claims*; the live world *is*. The board continuously reconciles
+them and surfaces the gaps as derived states — board-side only, never
+written into the file, and the spec never grows columns for them:
+
+| File says | Live world | Derived state | Offered action |
+|---|---|---|---|
+| Doing | agent working | *(normal)* | — |
+| Doing/Blocked | agent idle or done between turns | **paused** — dim, informational | none — normal in turn-based work |
+| Doing/Blocked | agent waiting for input (blocked) | **input needed** | click → jump to the agent |
+| Doing/Blocked | agent terminal ended | **needs you** — red | **⟳ restart**: spawn a fresh agent that picks the task up |
+| not Done | past eta, agent alive | overdue (red eta) | **nudge**: message the agent to re-estimate — it writes the file |
+| Doing | manually moved there, no agent yet | **needs you** | restart — manual moves close the loop into orchestration |
+
+The taxonomy is ordered by how much attention is needed, not by state
+machinery. *paused* is quiet because turn-based agents idle normally;
+*needs you* is loud because nobody is working at all.
+
+## 6. Attention is the product
+
+The board's value is the quality of attention it enables — and correct state
+is the precondition of correct attention. Every enrichment is in service of
+pointing human attention at where it is needed *now*: the overdue nudge, the
+dead-agent restart, the input-needed jump, the free-text search for when the
+board is full, the recent-moves dialog for "what did I just do". Features
+that don't serve attention (editing for editing's sake, workflow ceremony)
+are rejected even when technically easy.
+
+## 7. Audit lines are the history — the file remembers
+
+Because every manual move writes its audit line into the task's own notes,
+the files collectively hold a durable, cross-session history. The board's
+**↺ history** dialog is just an aggregate view over those lines — no separate
+database, no extra state. Undo is a reverse move, which writes its own audit
+line: the trail stays honest even when correcting mistakes.
+
+## 8. Language
+
+Section names and metadata keys are machine-parsed — fixed English, forever.
+Titles and notes are free text written in whatever language the user speaks
+with their agents. This is stated in the spec so agents follow it, and the
+start/restart prompt templates carry the same guidance.
+
+Board UI localization is agreed as worth doing — deferred until the feature
+set stabilizes, because every new feature adds strings.
+
+## 9. Smaller decisions worth remembering
+
+- **`done:` semantics.** Moving to Done sets `done:`; moving back removes it
+  (the task is not done) but keeps `started:` — that is a historical fact.
+- **Canonical section positions.** A move into a missing section creates it
+  at its canonical position (Blocked before Done), never at some arbitrary
+  file end.
+- **Copy is a platform feature.** GPUI has no text selection, so everything
+  the user might need elsewhere gets a copy affordance: title on the card,
+  per-section in the detail dialog, full markdown for pasting into another
+  `.tasks.md`.
+- **Snapshot dialogs.** Detail dialogs snapshot at click time; reopen for
+  fresh content. This is a feature: the content doesn't shift under your
+  eyes while reading.
+- **Notes belong to whoever writes them.** Agents write notes as context for
+  their future selves and successors; the board's ✎ note exists for the
+  moments there is no agent to ask. Both land in the same place, both are
+  read by both.
+
+## 10. Deferred and rejected
+
+Deferred (revisit with real usage): stop button for running agents, agent
+program picker (currently auto-detected hd-agent → pi → claude), reusing
+idle agents instead of spawning fresh ones.
+
+Rejected: approval/review columns and states (§4), full in-board task
+editing (§2.3), auto-writebacks of derived states (§5), watching the file
+as a work trigger (§3).
