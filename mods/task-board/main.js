@@ -583,6 +583,7 @@ export default class TaskBoard extends View {
       mod: "task-board",
       kind: "dialog",
       width: 560,
+      height: 0.65,
       props: {
         detail: {
           title: task.title, col: colName, machine, project: badge ?? null,
@@ -632,13 +633,15 @@ export default class TaskBoard extends View {
     const timing = this.timingLine(t, fakeTask, d.col, Date.now());
     const colColor = t[{ Backlog: "dim", Next: "idle", Doing: "working", Blocked: "blocked", Done: "done" }[d.col] ?? "dim"] ?? t.dim;
 
-    const secs = v_flex().gap(10).flex_none();
+    // One scroll area for the long content: with the dialog's fixed height the
+    // header/footer stay pinned and nothing overlaps, however tall the task is.
+    const secs = v_flex().flex_1().min_h(0).gap(10).overflow_y_scrollbar().mode("hover");
     if ((d.notes ?? []).length) {
       secs.child(v_flex().gap(4).flex_none()
         .child(h_flex().gap(6).items_center()
           .child(div().text_size(10).font_semibold().text_color(t.dim).child("NOTES"))
           .child(this.detailSectionCopy(t, "dnotes", d.notes.join("\n"))))
-        .child(div().flex_none().max_h(220).overflow_y_scrollbar().mode("hover").rounded(6).bg(t.canvas)
+        .child(div().flex_none().rounded(6).bg(t.canvas)
           .border(1).border_color(t.border).p(8).text_size(12).text_color(t.muted)
           .child(d.notes.join("\n"))));
     }
@@ -649,7 +652,7 @@ export default class TaskBoard extends View {
         .child(h_flex().gap(6).items_center()
           .child(div().text_size(10).font_semibold().text_color(t.dim).child(`SUBTASKS ${done}/${d.subs.length}`))
           .child(this.detailSectionCopy(t, "dsubs", subText)))
-        .child(v_flex().gap(3).flex_none().max_h(180).overflow_y_scrollbar().mode("hover").rounded(6).bg(t.canvas)
+        .child(v_flex().gap(3).flex_none().rounded(6).bg(t.canvas)
           .border(1).border_color(t.border).p(8)
           .children(d.subs.map((x) => h_flex().gap(6).items_center().flex_none()
             .child(div().flex_none().text_size(11).text_color(x.done ? t.done : t.dim).child(x.done ? "☑" : "☐"))
