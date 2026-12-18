@@ -60,20 +60,28 @@ function parseTasks(text) {
       columns.push(col);
       task = null;
     } else if ((m = /^###\s+(.+)/.exec(line)) && col) {
-      task = { title: m[1].trim(), meta: {}, notes: [], subs: [] };
+      task = { title: m[1].trim(), meta: {}, notes: [], subs: [], rawLines: [line] };
       col.tasks.push(task);
       metaZone = true;
     } else if (task && (m = /^[-*]\s+(\w[\w-]*)\s*:\s*(.+)$/.exec(line.trim())) && metaZone) {
       task.meta[m[1]] = m[2].trim();
+      task.rawLines.push(raw.replace(/\s+$/, ""));
     } else if (task && (m = /^[-*]\s+\[( |x|X)\]\s+(.*)$/.exec(line.trim()))) {
       task.subs.push({ done: m[1].toLowerCase() === "x", text: m[2].trim() });
+      task.rawLines.push(raw.replace(/\s+$/, ""));
       metaZone = false;
     } else if (task && line.trim() && !/^#/.test(line)) {
       task.notes.push(line.trim());
+      task.rawLines.push(raw.replace(/\s+$/, ""));
       metaZone = false;
     } else if (task && !line.trim()) {
+      if (task.rawLines[task.rawLines.length - 1] !== "") task.rawLines.push("");
       metaZone = false;
     }
+  }
+  for (const c of columns) for (const t of c.tasks) {
+    while (t.rawLines.length && t.rawLines[t.rawLines.length - 1] === "") t.rawLines.pop();
+    t.raw = t.rawLines.join("\n");
   }
   return columns;
 }
@@ -151,7 +159,7 @@ export default class TaskBoard extends View {
     this.snap = { phase: "loading" };
     this.showHelp = false;
     this.installState = {}; // pkey -> "busy" | "done" | error message
-    this.copiedKey = null;
+    this.copiedAt = {};
     const poll = (cx) => {
       cx.spawn(async (cx) => {
         await this.reload();
@@ -342,7 +350,8 @@ export default class TaskBoard extends View {
       .child(h_flex().gap(6).items_start()
         .child(div().flex_1().min_w(0).font_medium().text_color(t.foreground).child(task.title))
         .when(Boolean(badge), (el) => el.child(div().flex_none().text_size(9.5).text_color(t.dim)
-          .border(1).border_color(t.border).rounded(4).px(4).py(1).child(badge))))
+          .border(1).border_color(t.border).rounded(4).px(4).py(1).child(badge)))
+        .child(this.cardCopy(t, task, machine, badge)))
       .when(Boolean(timing), (el) => el.child(timing))
       .child(h_flex().gap(8).items_center()
         .when(Boolean(chip), (el) => el.child(chip))
@@ -548,6 +557,22 @@ export default class TaskBoard extends View {
     cx.notify();
   }
 
+  cardCopy(t, task, machine, badge) {
+    const key = `card|${machine}|${badge ?? ""}|${task.title}`;
+    const copied = this.copiedAt?.[key] && Date.now() - this.copiedAt[key] < 4000;
+    return div().flex_none().text_size(10).cursor_pointer()
+      .text_color(copied ? t.done : t.dim)
+      .hover((x) => x.text_color(t.foreground))
+      .tooltip(copied ? "Copied" : "Copy task as markdown")
+      .on_click((e, cx) => {
+        cx.stop_propagation();
+        cx.write_to_clipboard(task.raw || `### ${task.title}`);
+        (this.copiedAt = this.copiedAt || {})[key] = Date.now();
+        cx.notify();
+      })
+      .child(copied ? "copied ✓" : "copy");
+  }
+
   copyButton(t, key, label) {
     const copied = this.copiedKey === key;
     return h_flex().h(20).px(7).rounded(5).flex_none().items_center().cursor_pointer()
@@ -557,18 +582,18 @@ export default class TaskBoard extends View {
       .on_click((e, cx) => {
         cx.stop_propagation();
         cx.write_to_clipboard(key);
-        this.copiedKey = key;
+        (this.copiedAt = this.copiedAt || {})[key] = Date.now();
         cx.notify();
       })
       .child(copied ? "copied ✓" : label);
   }
 
   snippetBlock(t, text, copyKey, maxH) {
-    const copied = this.copiedKey === copyKey;
+    const copied = this.copiedAt?.[copyKey] && Date.now() - this.copiedAt[copyKey] < 4000;
     const doCopy = (e, cx) => {
       cx.stop_propagation();
       cx.write_to_clipboard(copyKey);
-      this.copiedKey = copyKey;
+      (this.copiedAt = this.copiedAt || {})[copyKey] = Date.now();
       cx.notify();
     };
     return v_flex().gap(4).flex_none()
