@@ -55,8 +55,9 @@ Rules:
 
 ## Workflow
 
-- **Starting work**: this is your FIRST step when the user asks for
-  substantive work — before writing any code. Move the task under `## Doing`,
+- **Starting work**: this is your FIRST action when the user asks for
+  substantive work of any kind — code, research, debugging, ops, writing —
+  before doing the work itself. Move the task under `## Doing`,
   creating it if needed; if the request matches a task already in Backlog,
   Next or Blocked, move THAT task rather than creating a duplicate; if it sits
   in Doing from a session that is gone, adopt it. Either way set `started:` to
