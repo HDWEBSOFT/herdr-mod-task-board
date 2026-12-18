@@ -8,8 +8,8 @@ import { agents, terminals, panes, spaces, run, theme, checking, window, readTex
 // The file is shared state: agents write it as they work, and the board is
 // the human's write path — manual moves, notes and setup clicks, all audited.
 
-const ORDER = ["Backlog", "Next", "Doing", "Blocked", "Done"];
-const COLORS = { Backlog: "dim", Next: "idle", Doing: "working", Blocked: "blocked", Done: "done" };
+const ORDER = ["Backlog", "Next", "Doing", "Blocked", "Done", "Cancelled"];
+const COLORS = { Backlog: "dim", Next: "idle", Doing: "working", Blocked: "blocked", Done: "done", Cancelled: "dim" };
 
 const SPEC_URL = "https://github.com/HDWEBSOFT/herdr-mod-task-board/blob/main/tasks-md.md";
 const SPEC_RAW = "https://raw.githubusercontent.com/HDWEBSOFT/herdr-mod-task-board/main/tasks-md.md";
@@ -22,8 +22,8 @@ metadata: \`agent\` (your terminal id, in $HC_TERMINAL_ID), \`started\`, \`eta\`
 \`done\` — local time \`YYYY-MM-DD HH:mm\`; eta is a point in time, not a duration.
 \`- [ ]\` lines are subtasks; any other text is notes.
 Starting work: move the task to Doing, set started and agent. Blocked: move to
-Blocked and say why in notes. Done: move to Done and set done — never delete
-finished tasks. Rewrite atomically (write .tasks.md.tmp, then rename) and
+Blocked and say why in notes. Done: move to Done and set done — never delete;
+finished tasks. Cancelled (create the section when needed): move abandoned work there and say why in notes. Rewrite atomically (write .tasks.md.tmp, then rename) and
 preserve every task you didn't touch verbatim; if the file changed since you
 read it, re-read and merge. Only track substantive multi-step work — not quick
 questions or trivial edits. Write task titles and notes in the language the user speaks with you. Full spec: ${SPEC_URL}`;
@@ -315,7 +315,7 @@ export default class TaskBoard extends View {
     const started = parseTs(task.meta.started);
     const eta = parseTs(task.meta.eta);
     const done = parseTs(task.meta.done);
-    if (colName === "Done") {
+    if (colName === "Done" || colName === "Cancelled") {
       if (started && done) bits.push({ text: `took ${age(done - started)}`, color: t.done });
       if (done) bits.push({ text: `done ${age(now - done)} ago`, color: t.dim });
     } else {
@@ -342,7 +342,7 @@ export default class TaskBoard extends View {
     // a short re-estimate request. The file stays the agent's to write.
     let nudge = null;
     const etaMs = parseTs(task.meta.eta);
-    if (colName !== "Done" && etaMs && etaMs < now && chip) {
+    if (colName !== "Done" && colName !== "Cancelled" && etaMs && etaMs < now && chip) {
       const r = this.resolveAgent(task.meta.agent, machine);
       if (r && r.kind !== "dead") {
         const addr = r.kind === "agent" ? r.agent.address : r.term.address;
@@ -371,7 +371,7 @@ export default class TaskBoard extends View {
     const agentRes = task.meta.agent ? this.resolveAgent(task.meta.agent, machine) : null;
     const deadAgent = agentRes?.kind === "dead";
     const canStart = (colName === "Next" || colName === "Backlog") && !deadAgent;
-    const orphaned = !canStart && colName !== "Done" && deadAgent;
+    const orphaned = !canStart && colName !== "Done" && colName !== "Cancelled" && deadAgent;
     let actionBtn = null;
     if (canStart || orphaned) {
       const mode = canStart ? "start" : "restart";
@@ -460,6 +460,34 @@ export default class TaskBoard extends View {
       : `echo '${payload}' | base64 -d > '${path}.tmp' && mv '${path}.tmp' '${path}'`;
     const r = await exec("sh", ["-c", cmd], { on: machine, timeout: 15000 });
     if (r.code !== 0) throw new Error(r.stderr?.trim() || `exit ${r.code}`);
+  }
+
+  // Delete is the escape hatch for noise — duplicates, test tasks, typos.
+  // Work abandoned as a DECISION belongs in Cancelled instead, where the
+  // why survives for every future agent to read.
+  async deleteTask(d) {
+    const path = `${d.root}/.tasks.md`;
+    let text;
+    try { text = await readTextFile(path, { on: d.machine ?? null }); } catch { text = null; }
+    if (text == null) return { error: ".tasks.md not found" };
+    const lines = text.replace(/\r\n/g, "\n").split("\n");
+    const idx = lines.findIndex((l) => l.replace(/\s+$/, "") === `### ${d.title}`);
+    if (idx === -1) return { error: "task not found — already removed?" };
+    let end = lines.length;
+    for (let i = idx + 1; i < lines.length; i++) {
+      if (/^##/.test(lines[i])) { end = i; break; }
+    }
+    lines.splice(idx, end - idx);
+    // collapse the blank runs the removal can leave behind
+    const out = [];
+    for (const l of lines) {
+      if (l.trim() === "" && out.length && out[out.length - 1].trim() === "") continue;
+      out.push(l);
+    }
+    try {
+      await this.writeFile(d.machine ?? null, path, out.join("\n"));
+      return { ok: true };
+    } catch (e) { return { error: String(e?.message ?? e) }; }
   }
 
   async writeFile(machine, path, content, { append = false, create = false } = {}) {
@@ -779,7 +807,7 @@ export default class TaskBoard extends View {
     block.push("", `- ${stamp} — moved ${d.col} → ${targetCol} by user`, "");
 
     // target section: append at its end, or create it in canonical order
-    const ORDER = ["Backlog", "Next", "Doing", "Blocked", "Done"];
+    const ORDER = ["Backlog", "Next", "Doing", "Blocked", "Done", "Cancelled"];
     let secLine = -1, secEnd = lines.length;
     for (let i = 0; i < lines.length; i++) {
       if (/^##\s+/.test(lines[i]) && !/^###/.test(lines[i])) {
@@ -1007,7 +1035,7 @@ export default class TaskBoard extends View {
       .child(secs)
       .child(h_flex().gap(5).items_center().flex_none()
         .child(div().text_size(10).text_color(t.dim).flex_none().child("move to"))
-        .children(["Backlog", "Next", "Doing", "Blocked", "Done"].map((c) => {
+        .children(["Backlog", "Next", "Doing", "Blocked", "Done", "Cancelled"].map((c) => {
           const cur = c === d.col;
           const moving = this.moveState === "busy";
           return h_flex().h(20).px(7).rounded(5).flex_none().items_center().cursor_pointer()
@@ -1059,6 +1087,25 @@ export default class TaskBoard extends View {
           .tooltip("Add a note to this task — waiting on someone, context to remember")
           .on_click((e, cx) => { cx.stop_propagation(); this.noteOpen = !this.noteOpen; cx.notify(); })
           .child("✎ note"))
+        .child((() => {
+          const armed = this.deleteArm === d.title;
+          return h_flex().h(22).px(8).rounded(6).flex_none().items_center().cursor_pointer()
+            .text_size(11).text_color(armed ? t.blocked : t.dim)
+            .when(armed, (el) => el.border(1).border_color(t.blocked))
+            .hover((x) => x.bg(t.hover))
+            .tooltip(armed ? "Click again — this removes the task entirely, no record kept"
+              : "Delete the task entirely — for noise, not decisions (use move to Cancelled for those)")
+            .on_click((e, cx) => {
+              cx.stop_propagation();
+              if (!armed) { this.deleteArm = d.title; cx.notify(); return; }
+              cx.spawn(async (cx) => {
+                const r = await this.deleteTask(d);
+                if (r.ok) closeOverlay(props().overlay);
+                else { this.deleteArm = null; cx.notify(); }
+              });
+            })
+            .child(armed ? "delete — confirm?" : "delete");
+        })())
         .child(div().flex_1())
         .child(div().text_size(10).text_color(t.dim).child("click outside or Esc to close")))
       .when(Boolean(this.noteOpen), (el) => el.child(this.noteRow(t, d)));
