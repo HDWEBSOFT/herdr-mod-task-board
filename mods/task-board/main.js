@@ -246,7 +246,12 @@ export default class TaskBoard extends View {
         return null;
       }
       this.probes.set(pkey, { missing: false, info });
-      return { ...info, columns: parseTasks(text) };
+      const deletions = [];
+      for (const line of text.split("\n")) {
+        const m = line.trim().match(/^<!-- audit (\d{4}-\d{2}-\d{2} \d{2}:\d{2}) — deleted "(.*)" from (\S+) by user -->$/);
+        if (m) deletions.push({ ts: m[1], title: m[2], col: m[3] });
+      }
+      return { ...info, columns: parseTasks(text), deletions };
     }));
     // One project per machine|root: a repo reachable from several spaces is a
     // single project; its group is the alphabetically first space it appears in.
@@ -392,11 +397,11 @@ export default class TaskBoard extends View {
       .when(Boolean(tooltip), (el) => el.tooltip(wrapTip(tooltip)))
       .child(h_flex().gap(6).items_start()
         .child(div().flex_1().min_w(0).font_medium().text_color(t.foreground).child(task.title))
-        .when(Boolean(badge), (el) => el.child(div().flex_none().text_size(9.5).text_color(t.dim)
-          .border(1).border_color(t.border).rounded(4).px(4).py(1).child(badge)))
         .child(this.cardCopy(t, task, machine, badge)))
       .when(Boolean(timing), (el) => el.child(timing))
       .child(h_flex().gap(8).items_center()
+        .when(Boolean(badge), (el) => el.child(div().flex_none().max_w(90).truncate().text_size(9.5).text_color(t.dim)
+          .border(1).border_color(t.border).rounded(4).px(4).py(1).tooltip(badge).child(badge)))
         .when(Boolean(chip), (el) => el.child(chip))
         .when(task.subs.length > 0, (el) => el.child(
           div().flex_none().text_size(10.5).text_color(subsDone === task.subs.length ? t.done : t.dim)
@@ -484,6 +489,14 @@ export default class TaskBoard extends View {
       if (l.trim() === "" && out.length && out[out.length - 1].trim() === "") continue;
       out.push(l);
     }
+    // The file remembers even deletions: a tombstone comment right under the
+    // title — outside every task block, so the board never renders it as
+    // content, but agents reading the file and the history dialog both see it.
+    const n = new Date();
+    const pad = (x) => String(x).padStart(2, "0");
+    const stamp = `${n.getFullYear()}-${pad(n.getMonth() + 1)}-${pad(n.getDate())} ${pad(n.getHours())}:${pad(n.getMinutes())}`;
+    const tombstone = `<!-- audit ${stamp} — deleted "${d.title.replace(/"/g, "'")}" from ${d.col} by user -->`;
+    out.splice(Math.min(1, out.length), 0, tombstone);
     try {
       await this.writeFile(d.machine ?? null, path, out.join("\n"));
       return { ok: true };
@@ -668,9 +681,14 @@ export default class TaskBoard extends View {
         for (const task of col.tasks ?? []) {
           for (const line of task.rawLines ?? []) {
             const m = line.trim().match(re);
-            if (m) out.push({ ts: m[1], title: task.title, machine: x.machine, root: x.root, from: m[2], to: m[3], col: col.name, badge: x.name });
+            if (m) out.push({ kind: "move", ts: m[1], title: task.title, machine: x.machine, root: x.root, from: m[2], to: m[3], col: col.name, badge: x.name });
           }
         }
+      }
+    }
+    for (const x of projects ?? []) {
+      for (const del of x.deletions ?? []) {
+        out.push({ kind: "delete", ts: del.ts, title: del.title, col: del.col, machine: x.machine, root: x.root, badge: x.name });
       }
     }
     return out.sort((a, b) => b.ts.localeCompare(a.ts)).slice(0, 30);
@@ -695,8 +713,9 @@ export default class TaskBoard extends View {
         .child(div().flex_none().w(105).text_size(10.5).text_color(t.dim).child(en.ts.slice(5)))
         .child(v_flex().flex_1().min_w(0).gap(1)
           .child(div().text_size(12).text_color(t.foreground).truncate().child(en.title))
-          .child(div().text_size(10.5).text_color(t.dim).child(`${en.from} → ${en.to} · ${en.badge} · ${en.machine}`)))
-        .child(h_flex().id(`undo-${i}`).h(20).px(7).rounded(5).flex_none().items_center().cursor_pointer()
+          .child(div().text_size(10.5).text_color(en.kind === "delete" ? t.blocked : t.dim)
+            .child(en.kind === "delete" ? `deleted from ${en.col} · ${en.badge} · ${en.machine}` : `${en.from} → ${en.to} · ${en.badge} · ${en.machine}`)))
+        .when(en.kind !== "delete", (el) => el.child(h_flex().id(`undo-${i}`).h(20).px(7).rounded(5).flex_none().items_center().cursor_pointer()
           .text_size(10.5).text_color(did ? t.done : t.muted)
           .border(1).border_color(t.border)
           .when(Boolean(did), (el) => el.border_color(t.done))
@@ -710,12 +729,12 @@ export default class TaskBoard extends View {
               if (r.ok) { this.undone[key] = true; cx.notify(); }
             });
           })
-          .child(did ? "undone ✓" : "↩ undo"));
+          .child(did ? "undone ✓" : "↩ undo")));
     });
     return div().size_full().bg(t.background).p(14)
       .child(v_flex().size_full().min_h(0).gap(8)
         .child(h_flex().flex_none().items_center().gap(8)
-          .child(div().text_size(14).font_semibold().text_color(t.foreground).child("Recent moves"))
+          .child(div().text_size(14).font_semibold().text_color(t.foreground).child("Recent changes"))
           .child(div().flex_1())
           .child(h_flex().id("history-close").h(22).px(8).rounded(6).flex_none().items_center().cursor_pointer()
             .text_size(11).text_color(t.muted).hover((x) => x.bg(t.hover))
@@ -723,10 +742,10 @@ export default class TaskBoard extends View {
         .child(div().flex_1().min_h(0).overflow_y_scroll()
           .child(v_flex().gap(2)
             .when(rows.length === 0, (el) => el.child(div().text_size(12).text_color(t.dim).p(8)
-              .child("No manual moves recorded yet — audit lines appear here as you move tasks.")))
+              .child("No changes recorded yet — moves and deletions appear here.")))
             .children(rows)))
         .child(div().flex_none().text_size(10).text_color(t.dim)
-          .child("moves are recorded in each task's own notes — undo writes a reverse move, keeping the trail honest")));
+          .child("moves live in each task's notes, deletions in file-level tombstones — undo writes a reverse move, keeping the trail honest")));
   }
 
   // Click a card: centered dialog with every part of the task and a copy
