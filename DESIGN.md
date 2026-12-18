@@ -106,7 +106,26 @@ start/restart prompt templates carry the same guidance.
 Board UI localization is agreed as worth doing — deferred until the feature
 set stabilizes, because every new feature adds strings.
 
-## 9. Smaller decisions worth remembering
+## 9. Every work request touches a task
+
+The tracking instruction failed its first contact with reality: told to
+"track substantive multi-step work", agents judged by the *prompt* — and a
+one-line prompt ("deploy it to staging") looks trivial while meaning long
+work. Worse, warning against over-creating made inaction the safe choice, so
+agents did nothing at all.
+
+The corrected asymmetry: **when in doubt, track**. A small extra task costs a
+few lines; invisible work costs the user their board — the product itself.
+Judge the work, not the prompt. And most prompts don't start new work at all:
+they *continue* an arc (the deploy after the merge), so the default action is
+touching the task the work belongs to, not spawning micro-duplicates. Only
+pure conversation — questions answered in chat — leaves the file untouched.
+
+LLM compliance is never total, no matter the phrasing. The structural answer
+is the board-start flow (§3): work born from the board carries its tracking
+in the assignment itself.
+
+## 10. Smaller decisions worth remembering
 
 - **`done:` semantics.** Moving to Done sets `done:`; moving back removes it
   (the task is not done) but keeps `started:` — that is a historical fact.
@@ -125,7 +144,7 @@ set stabilizes, because every new feature adds strings.
   moments there is no agent to ask. Both land in the same place, both are
   read by both.
 
-## 10. Deferred and rejected
+## 11. Deferred and rejected
 
 Deferred (revisit with real usage): stop button for running agents, agent
 program picker (currently auto-detected hd-agent → pi → claude), reusing
