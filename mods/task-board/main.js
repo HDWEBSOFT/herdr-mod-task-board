@@ -185,36 +185,13 @@ export default class TaskBoard extends View {
       if (space.folder) cwds.push(space.folder);
       for (const cwd of cwds) {
         const key = `${machine}|${cwd}`;
-        if (!out.has(key)) out.set(key, { machine, cwd, spaceName: space.name });
+        if (!out.has(key)) out.set(key, { machine, cwd, spaceName: space.name, spaceId: space.id });
       }
     }
     return [...out.values()];
   }
 
   async reload() {
-  projectContexts() {
-    const out = new Map();
-    for (const space of spaces()) {
-      const machine = space.machine ?? null;
-      const tabIds = new Set(space.tabs.map((t) => t.id));
-      const cwds = [...new Set(panes().filter((x) => x.terminal && x.cwd && tabIds.has(x.tab)).map((x) => x.cwd))];
-      if (space.folder) cwds.push(space.folder);
-      for (const cwd of cwds) {
-        const key = `${machine}|${cwd}`;
-        if (!out.has(key)) out.set(key, { machine, cwd, spaceName: space.name });
-      }
-    }
-    return [...out.values()];
-  }
-
-  async reload() {
-    if (true) {
-      this._probed = true;
-      try {
-        await writeTextFile("/tmp/tb-space-probe.json", JSON.stringify(spaces().map((sp) => ({ id: sp.id, name: sp.name, machine: sp.machine, tabs: sp.tabs.map((t) => ({ id: t.id, name: t.name })) })), null, 2));
-      } catch (e) { }
-    }
-
     if (!this.roots) this.roots = new Map(); // machine|cwd -> root
     if (!this.probes) this.probes = new Map(); // machine|root -> {lastNull, missing, info}
     const contexts = this.projectContexts();
@@ -233,7 +210,7 @@ export default class TaskBoard extends View {
       }
       const root = cached.root;
       const pkey = `${ctx.machine}|${root}`;
-      const info = { machine: ctx.machine, root, isGit: cached.isGit, spaceName: ctx.spaceName, name: root.split("/").filter(Boolean).pop() ?? root };
+      const info = { machine: ctx.machine, root, isGit: cached.isGit, spaceName: ctx.spaceName, spaceId: ctx.spaceId, name: root.split("/").filter(Boolean).pop() ?? root };
       const probe = this.probes.get(pkey);
       const nowMs = Date.now();
       if (probe?.missing && nowMs - probe.lastNull < 30000) {
