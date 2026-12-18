@@ -1,5 +1,5 @@
 import { View, div } from "gpui-kit";
-import { h_flex, v_flex, Textarea, TextareaState } from "gpui-base";
+import { h_flex, v_flex, Textarea, TextareaState, Input, InputState } from "gpui-base";
 import { agents, terminals, panes, spaces, run, theme, checking, window, readTextFile, writeTextFile, exec, appHome, home, hc, props, openOverlay, closeOverlay } from "herdr";
 
 // TaskBoard: renders every project's `.tasks.md` as an aggregated kanban.
@@ -169,6 +169,8 @@ export default class TaskBoard extends View {
     this.showHelp = false;
     this.installState = {}; // pkey -> "busy" | "done" | error message
     this.copiedAt = {};
+    this.searchInput = InputState.new({ placeholder: "search tasks…" });
+    this.searchInput.on("change", (_e, cx) => cx.notify());
     const poll = (cx) => {
       cx.spawn(async (cx) => {
         await this.reload();
@@ -391,6 +393,13 @@ export default class TaskBoard extends View {
             .child(`☑ ${subsDone}/${task.subs.length}`)))
         .when(Boolean(nudge), (el) => el.child(nudge))
         .when(orphaned, (el) => el.child(div().flex_none().text_size(10).text_color(t.blocked).child("needs you")))
+        .when(!orphaned && (colName === "Doing" || colName === "Blocked") && agentRes?.kind === "agent"
+          && agentRes.agent.status === "blocked",
+          (el) => el.child(div().flex_none().text_size(10).cursor_pointer().text_color(t.blocked)
+            .hover((x) => x.text_color(t.foreground))
+            .tooltip(`Agent is waiting for an answer in its terminal — click to jump there`)
+            .on_click((_e, cx) => { cx.stop_propagation(); run("agent.focus", { terminal: agentRes.agent.address }); })
+            .child("input needed →")))
         .when(!orphaned && (colName === "Doing" || colName === "Blocked") && agentRes?.kind === "agent"
           && (agentRes.agent.status === "idle" || agentRes.agent.status === "done"),
           (el) => el.child(div().flex_none().text_size(10).text_color(t.dim)
@@ -1106,12 +1115,23 @@ export default class TaskBoard extends View {
       cx.notify();
     };
 
+    const q = (this.searchInput?.value() ?? "").trim().toLowerCase();
+    const matches = (task) => !q || task.title.toLowerCase().includes(q)
+      || (task.notes ?? "").toLowerCase().includes(q)
+      || (task.subs ?? []).some((x) => x.text.toLowerCase().includes(q));
     const count = projects.reduce((n, x) => n + x.columns.reduce((m, c) => m + c.tasks.length, 0), 0);
     const header = h_flex().px(4).h(28).flex_none().items_center().gap(8)
       .child(div().text_size(15).font_semibold().text_color(t.foreground).child("Task board"))
       .child(div().text_size(11.5).text_color(t.dim).truncate()
         .child((projects.length ? `${projects.length} project${projects.length === 1 ? "" : "s"} · ${count} task${count === 1 ? "" : "s"}` : "watching all spaces")))
       .child(div().flex_1())
+      .child(div().flex_none().w(150).h(22).rounded(6).border(1).border_color(t.border).bg(t.canvas).px(4)
+        .child(this.searchInput ? Input.new(this.searchInput) : div()))
+      .when(Boolean(q), (el) => el.child(h_flex().id("search-clear").h(22).px(6).rounded(6).flex_none().items_center().cursor_pointer()
+        .text_size(11).text_color(t.dim).hover((x) => x.bg(t.hover))
+        .tooltip("Clear search")
+        .on_click((_e, cx) => { this.searchInput?.set_value(""); cx.notify(); })
+        .child("×")))
       .child(h_flex().id("help-toggle").h(22).px(8).rounded(6).flex_none().items_center().cursor_pointer()
         .text_size(11).text_color(this.showHelp ? t.foreground : t.muted)
         .when(this.showHelp, (el) => el.bg(t.selected))
@@ -1175,14 +1195,15 @@ export default class TaskBoard extends View {
         for (const col of x.columns) {
           if (!byCol.has(col.name)) byCol.set(col.name, { name: col.name, tasks: [] });
           const bucket = byCol.get(col.name);
-          for (const task of col.tasks) bucket.tasks.push({ task, badge: multi ? x.name : null, machine: x.machine, root: x.root, spaceId: x.spaceId });
+          for (const task of col.tasks) if (matches(task)) bucket.tasks.push({ task, badge: multi ? x.name : null, machine: x.machine, root: x.root, spaceId: x.spaceId });
         }
       }
       const known = ORDER.filter((name) => byCol.has(name));
       const extra = [...byCol.keys()].filter((name) => !ORDER.includes(name));
       const columns = [...known, ...extra].map((name) => byCol.get(name));
       body = columns.length === 0
-        ? this.notice(t, "No tasks yet", "The file exists but has no ## sections with tasks.")
+        ? q ? this.notice(t, "No matches", `No tasks match "${q}" — try fewer words`)
+          : this.notice(t, "No tasks yet", "The file exists but has no ## sections with tasks.")
         : h_flex().flex_1().min_h(0).items_stretch().gap(8)
             .children(columns.map((col) => this.column(t, col, now)));
     }
