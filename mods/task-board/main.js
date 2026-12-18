@@ -161,6 +161,7 @@ export default class TaskBoard extends View {
       this.copiedAt = {};
       this.startMode = _props.detail.startMode ?? null;
       this.startInput = TextareaState.new({ rows: 9 });
+      this.startEl = Textarea.new(this.startInput);
       if (this.startMode) this.startInput.set_value(this.buildStartPrompt(_props.detail, this.startMode));
       return;
     }
@@ -703,7 +704,7 @@ export default class TaskBoard extends View {
       .child(div().flex_none().text_size(10.5).text_color(t.dim)
         .child(`${d.project ?? d.root?.split("/").pop() ?? ""}${d.machine ? ` · ${d.machine}` : ""} — review the prompt, edit as needed, then spawn`))
       .child(div().flex_1().min_h(0).rounded(6).bg(t.canvas).border(1).border_color(t.border).p(8)
-        .child(Textarea.new(this.startInput)))
+        .child(this.startEl ?? div().text_color(t.dim).child("close and reopen this dialog")))
       .when(Boolean(err), (el) => el.child(div().flex_none().text_size(11).text_color(t.blocked).child(err)))
       .child(h_flex().gap(8).items_center().flex_none()
         .child(h_flex().h(24).px(10).rounded(6).flex_none().items_center().cursor_pointer()
@@ -794,6 +795,10 @@ export default class TaskBoard extends View {
             .tooltip("Review the prompt and spawn an agent for this task")
             .on_click((e, cx) => {
               cx.stop_propagation();
+              if (!this.startInput) {
+                this.startInput = TextareaState.new({ rows: 9 });
+                this.startEl = Textarea.new(this.startInput);
+              }
               this.startMode = mode;
               this.startInput.set_value(this.buildStartPrompt(d, mode));
               cx.notify();
