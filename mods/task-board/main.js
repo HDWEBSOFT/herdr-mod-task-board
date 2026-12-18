@@ -25,7 +25,7 @@ Blocked and say why in notes. Done: move to Done and set done — never delete
 finished tasks. Rewrite atomically (write .tasks.md.tmp, then rename) and
 preserve every task you didn't touch verbatim; if the file changed since you
 read it, re-read and merge. Only track substantive multi-step work — not quick
-questions or trivial edits. Full spec: ${SPEC_URL}`;
+questions or trivial edits. Write task titles and notes in the language the user speaks with you. Full spec: ${SPEC_URL}`;
 
 // Canonical instruction line for global configs and project AGENTS.md files.
 const INSTRUCTION = "Track work in `.tasks.md` per ~/.config/herdr-app/tasks-md.md (read the spec before creating or editing the file; keep it current as you start, re-estimate, block and finish tasks).";
@@ -192,6 +192,29 @@ export default class TaskBoard extends View {
   }
 
   async reload() {
+  projectContexts() {
+    const out = new Map();
+    for (const space of spaces()) {
+      const machine = space.machine ?? null;
+      const tabIds = new Set(space.tabs.map((t) => t.id));
+      const cwds = [...new Set(panes().filter((x) => x.terminal && x.cwd && tabIds.has(x.tab)).map((x) => x.cwd))];
+      if (space.folder) cwds.push(space.folder);
+      for (const cwd of cwds) {
+        const key = `${machine}|${cwd}`;
+        if (!out.has(key)) out.set(key, { machine, cwd, spaceName: space.name });
+      }
+    }
+    return [...out.values()];
+  }
+
+  async reload() {
+    if (true) {
+      this._probed = true;
+      try {
+        await writeTextFile("/tmp/tb-space-probe.json", JSON.stringify(spaces().map((sp) => ({ id: sp.id, name: sp.name, machine: sp.machine, tabs: sp.tabs.map((t) => ({ id: t.id, name: t.name })) })), null, 2));
+      } catch (e) { }
+    }
+
     if (!this.roots) this.roots = new Map(); // machine|cwd -> root
     if (!this.probes) this.probes = new Map(); // machine|root -> {lastNull, missing, info}
     const contexts = this.projectContexts();
