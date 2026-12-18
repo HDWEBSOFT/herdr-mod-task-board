@@ -21,7 +21,7 @@ and \`### \` headings are tasks. Under a task heading, \`- key: value\` lines ar
 metadata: \`agent\` (your terminal id, in $HC_TERMINAL_ID), \`started\`, \`eta\`,
 \`done\` — local time \`YYYY-MM-DD HH:mm\`; eta is a point in time, not a duration.
 \`- [ ]\` lines are subtasks; any other text is notes.
-BEFORE writing code, move the matching task to Doing — create it if missing — with started+agent; if the request matches a task in Backlog/Next/Blocked move THAT one, no duplicates; adopt Doing tasks whose agent is gone. Blocked: move to
+For substantive work of any kind — code, research, debugging, ops — your FIRST action is the file: move the matching task to Doing — create it if missing — with started+agent; if the request matches a task in Backlog/Next/Blocked move THAT one, no duplicates; adopt Doing tasks whose agent is gone. Blocked: move to
 Blocked and say why in notes. Done: move to Done and set done — never delete;
 finished tasks. Cancelled (create the section when needed): move abandoned work there and say why in notes. Rewrite atomically (write .tasks.md.tmp, then rename) and
 preserve every task you didn't touch verbatim; if the file changed since you
@@ -29,14 +29,16 @@ read it, re-read and merge. Only track substantive multi-step work — not quick
 questions or trivial edits. Write task titles and notes in the language the user speaks with you. Full spec: ${SPEC_URL}`;
 
 // Canonical instruction line for global configs and project AGENTS.md files.
-const INSTRUCTION = "Track work in `.tasks.md` per ~/.config/herdr-app/tasks-md.md (read the spec first). For substantive multi-step work, BEFORE writing code: move the matching task to Doing — creating it if needed — with started: and agent: your terminal id; adopt Doing tasks left by previous sessions instead of duplicating. Keep it current as you re-estimate, block and finish.";
+const INSTRUCTION = "Track work in `.tasks.md` per ~/.config/herdr-app/tasks-md.md (read the spec first). For substantive work of any kind — code, research, debugging, ops, writing — your first action on the request is the file: move the matching task to Doing (creating it if needed) with started: and agent: your terminal id; adopt Doing tasks left by previous sessions instead of duplicating. Keep it current as you re-estimate, block and finish.";
 
 const SNIPPET = `# Tasks tracking
 
 Track substantive multi-step work in \`.tasks.md\` at the project root — spec:
 \`~/.config/herdr-app/tasks-md.md\` (read it before writing the file).
 
-Before writing any code, move the matching task to \`## Doing\` — create it if
+When the user asks for substantive work — code, research, debugging, ops,
+investigation, writing, anything that takes real steps — your FIRST action on
+the request is the file: move the matching task to \`## Doing\` — create it if
 needed — with \`started:\` now and \`agent:\` your terminal id ($HC_TERMINAL_ID).
 If the request matches a task in Backlog/Next/Blocked, move THAT one — no
 duplicates. If it sits in Doing from a dead session, adopt it: set \`agent:\` to
