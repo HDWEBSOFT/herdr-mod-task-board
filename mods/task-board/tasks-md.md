@@ -9,7 +9,8 @@ finishing tasks all edit this file. Updates are cheap and expected often.
 ## Format
 
 `## ` headings are columns (the task's state). Recognized columns, in board order:
-`Backlog`, `Next`, `Doing`, `Blocked`, `Done`. Use only the ones you need.
+`Backlog`, `Next`, `Doing`, `Blocked`, `Done`, `Cancelled`. Use only the ones you
+need — `Cancelled` in particular is created the first time something is abandoned.
 `### ` headings inside a column are tasks; a task is its heading line plus
 everything up to the next `###` or `##` heading.
 
@@ -64,6 +65,10 @@ Rules:
 - **Done**: move the task to `## Done` and set `done:` to now. Do not remove
   finished tasks — the board reads Done as history. Do not edit or delete other
   agents' tasks except when they are clearly abandoned.
+- **Cancelled**: work abandoned before completion belongs in `## Cancelled`
+  (create the section when first needed) — never just deleted: say *why* in the
+  notes, so no future agent re-proposes the work. Do not set `done:` — it was
+  not done. Deleting is only for noise: duplicates, test tasks, typos.
 - **Never drop content**: when editing, rewrite the whole file with every task
   you did not touch preserved verbatim.
 - **Write atomically**: write `.tasks.md.tmp` then rename it over `.tasks.md`,
