@@ -48,6 +48,9 @@ Rules:
 - **Subtasks**: `- [ ]` / `- [x]` lines in the body. Tick them as they finish.
 - Any other text in the body is notes — short, current, free-form.
 - One task per `###` heading; keep titles under ~80 chars.
+- Language: write titles and notes in the language the user speaks with you
+  (Vietnamese user → Vietnamese titles). Section names and metadata keys are
+  machine-parsed — always exactly as specified here, never translated.
 
 ## Workflow
 
