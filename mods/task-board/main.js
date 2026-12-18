@@ -161,9 +161,7 @@ export default class TaskBoard extends View {
       this.copiedAt = {};
       this.startMode = _props.detail.startMode ?? null;
       this.startInput = TextareaState.new({ rows: 9 });
-      this.startEl = Textarea.new(this.startInput);
       this.noteInput = TextareaState.new({ rows: 2 });
-      this.noteEl = Textarea.new(this.noteInput);
       this.noteOpen = false;
       if (this.startMode) this.startInput.set_value(this.buildStartPrompt(_props.detail, this.startMode));
       return;
@@ -393,6 +391,11 @@ export default class TaskBoard extends View {
             .child(`☑ ${subsDone}/${task.subs.length}`)))
         .when(Boolean(nudge), (el) => el.child(nudge))
         .when(orphaned, (el) => el.child(div().flex_none().text_size(10).text_color(t.blocked).child("needs you")))
+        .when(!orphaned && (colName === "Doing" || colName === "Blocked") && agentRes?.kind === "agent"
+          && (agentRes.agent.status === "idle" || agentRes.agent.status === "done"),
+          (el) => el.child(div().flex_none().text_size(10).text_color(t.dim)
+            .tooltip("The agent is alive but between turns — normal mid-task; worth a look if it stays quiet")
+            .child("paused")))
         .when(Boolean(actionBtn), (el) => el.child(actionBtn)));
   }
 
@@ -802,7 +805,7 @@ export default class TaskBoard extends View {
       .child(div().flex_none().text_size(10.5).text_color(t.dim)
         .child(`${d.project ?? d.root?.split("/").pop() ?? ""}${d.machine ? ` · ${d.machine}` : ""} — review the prompt, edit as needed, then spawn`))
       .child(div().flex_1().min_h(0).rounded(6).bg(t.canvas).border(1).border_color(t.border).p(8)
-        .child(this.startEl ?? div().text_color(t.dim).child("close and reopen this dialog")))
+        .child(this.startInput ? Textarea.new(this.startInput) : div().text_color(t.dim).child("close and reopen this dialog")))
       .when(Boolean(err), (el) => el.child(div().flex_none().text_size(11).text_color(t.blocked).child(err)))
       .child(h_flex().gap(8).items_center().flex_none()
         .child(h_flex().h(24).px(10).rounded(6).flex_none().items_center().cursor_pointer()
@@ -838,7 +841,7 @@ export default class TaskBoard extends View {
     const done = this.noteState === "done";
     return v_flex().gap(5).flex_none().pt(2)
       .child(div().flex_none().rounded(6).bg(t.canvas).border(1).border_color(t.border).p(6)
-        .child(this.noteEl ?? div()))
+        .child(this.noteInput ? Textarea.new(this.noteInput) : div()))
       .child(h_flex().gap(8).items_center().flex_none()
         .child(h_flex().h(20).px(8).rounded(5).flex_none().items_center().cursor_pointer()
           .text_size(10.5).text_color(busy ? t.dim : t.foreground).bg(t.selected)
@@ -950,10 +953,7 @@ export default class TaskBoard extends View {
             .tooltip("Review the prompt and spawn an agent for this task")
             .on_click((e, cx) => {
               cx.stop_propagation();
-              if (!this.startInput) {
-                this.startInput = TextareaState.new({ rows: 9 });
-                this.startEl = Textarea.new(this.startInput);
-              }
+              if (!this.startInput) this.startInput = TextareaState.new({ rows: 9 });
               this.startMode = mode;
               this.startInput.set_value(this.buildStartPrompt(d, mode));
               cx.notify();
