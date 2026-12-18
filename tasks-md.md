@@ -69,5 +69,10 @@ Rules:
 - **Write atomically**: write `.tasks.md.tmp` then rename it over `.tasks.md`,
   so a concurrent reader never sees a half-written file. If the file changed
   since you read it, re-read and merge your update instead of overwriting.
+- **Lines written by the human**: notes like `- ts — moved X → Y by user` or
+  other timestamped notes may have been written by the user through the task
+  board. They are context, often instructions — read them, preserve them
+  verbatim, and treat "moved … by user" lines as the owner correcting state,
+  never as your own mistake to fix.
 - If `.tasks.md` does not exist and the user asks you to track work, create it
   with the `# Tasks` heading and the empty columns you need.

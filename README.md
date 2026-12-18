@@ -8,41 +8,59 @@ machine — from plain `.tasks.md` files the agents maintain themselves.
 
 The board is only half of the product. The other half is a file convention:
 each project keeps a `.tasks.md` at its root, and the agents working there keep
-it current as they start, re-estimate, block and finish tasks. The file is the
-source of truth; the board is just a view. Because the files are plain markdown,
-the system works with any agent that can edit text — Claude Code, pi, Devin,
-Codex, or a shell script — with zero plugins or services.
+it current as they start, re-estimate, block and finish tasks. The file is
+shared state between you and your agents — they write it as they work, and the
+board is your write path into the same medium. Because the files are plain
+markdown, the system works with any agent that can edit text — Claude Code,
+pi, Devin, Codex, or a shell script — with zero plugins or services. The
+reasoning behind all of this is in [DESIGN.md](DESIGN.md).
 
 ## What you get
 
 - **One board for everything.** Every project with a `.tasks.md`, on every
   machine connected to your Herdr, merged into shared columns
   (Backlog · Next · Doing · Blocked · Done). Filter chips per project, grouped
-  by space, or "All".
+  by space, free-text search across titles, notes and subtasks.
+- **Start work from the board.** Tasks in Next/Backlog show **▶ start**:
+  a dialog with a pre-filled prompt you can review and edit, then spawn —
+  an agent launches in the right space on the right machine and picks the
+  task up. Nothing is spent until you confirm; the click is the approval.
+- **Dead agents surface as "needs you".** A task whose agent terminal has
+  ended is orphaned work, not "doing" — the board says so in red and offers
+  **⟳ restart**, spawns a fresh agent that reads the task's notes and
+  continues. Agents waiting for input show **input needed →** (click jumps
+  straight there); agents idling between turns show a quiet *paused*.
 - **Overdue nudges.** A task past its eta whose agent is still alive shows a
-- **Detail dialog** — click any card for a centered detail view with copy
-  buttons per part: title, notes, subtasks, or the whole task as markdown.
-  The card's own small copy button copies just the title.
   **nudge** action: one click sends the agent a message asking it to
   re-estimate — the file stays the agent's to write.
+- **Manual moves, with audit.** The detail dialog moves tasks between
+  columns — for when the state is wrong, or you finish something yourself.
+  Every move writes an audit line into the task's own notes
+  (`- ts — moved X → Y by user`), so agents read the history as context.
+- **Recent moves, with undo.** The **↺ history** dialog aggregates those
+  audit lines across every project — newest first, each with an **undo**
+  that writes the reverse move. Moved something by accident? Fixed in two
+  clicks, and the trail stays honest.
+- **Notes for whoever comes next.** **✎ note** appends a timestamped note to
+  the task — the way to leave context when there is no agent to ask:
+  "waiting for X", "review first", "paused because Y".
+- **Detail dialog.** Click any card: centered view with copy buttons per
+  part — title, notes, subtasks, or the whole task as paste-ready markdown.
+  The card's own small copy button copies just the title.
 - **Built-in onboarding.** Projects that aren't tracked yet show up in a
   "not tracked" row, each with a one-click **install** button that sets up
-  global agent coverage on that machine first. The **? setup** panel in the
-  corner has copy-paste prompts and setup instructions — everything below can
-  be done from inside the board, and tracked projects can be uninstalled
-  there too.
-- **Live agent links.** A task with `agent: macmini/t7` shows the agent's live
-  status dot and current title. Click it to jump straight to that agent's
-  terminal — even on another machine. Ended agents show a dimmed badge instead.
+  global agent coverage on that machine first. The **? setup** panel has
+  copy-paste prompts and instructions — everything can be done from inside
+  the board, and tracked projects can be uninstalled there too.
+- **Live agent links.** A task with `agent: macmini/t7` shows the agent's
+  live status dot and current title. Click it to jump straight to that
+  agent's terminal — even on another machine.
 - **Timing at a glance.** `started 2h ago`, `eta 17:00 · in 3h` (red when
   overdue), and `took 3h 20m` for finished work — computed from the file's
   timestamps.
-- **Subtasks and notes.** Checkbox progress (`☑ 2/3`) on the card; notes and
-  subtask details in the hover tooltip.
 - **Nothing leaves your machines.** The board reads each file through the
-  herdr-core connection Herdr already has to that machine — no copies, no sync,
-  no network beyond that. The only writes it ever makes are the explicit
-  Install clicks, and those only ever *add* lines and files.
+  herdr-core connection Herdr already has to that machine — no copies, no
+  sync, no network beyond that.
 
 ## Install the mod
 
@@ -102,17 +120,23 @@ Every terminal in every space on every connected machine is a candidate: the
 board resolves each terminal's working directory to its git root and looks for
 `.tasks.md` there. Projects sharing a machine merge in the "All" view; remote
 files are read through the machine connection. Scanning is continuous (every
-5s), cheap (fileless roots re-probe at most every 30s), and read-only.
+5s) and cheap (fileless roots re-probe at most every 30s).
 
 ## What it doesn't do
 
-- **No task editing from the board.** Mutation discipline stays with the
-  agents — one writer culture, no conflicting write paths. Click cards to
-  navigate, not to mutate.
+- **No auto-writes.** The board never moves, corrects or edits anything on
+  its own — every mutation is a deliberate click, and every click writes
+  spec-conformant markdown with an audit trail. Work actions (start,
+  restart, nudge) are orchestration — agents do the work and record it;
+  state corrections (move, note) are the owner's writes. See
+  [DESIGN.md](DESIGN.md) for why.
+- **No full task editor.** The file is plain text; real editors exist. The
+  board corrects state, it doesn't replace your editor.
 - **No services, accounts, or sync.** If you need multi-user task management,
   this isn't it.
-- **Tasks are whatever agents write.** The board renders faithfully, including
-  empty columns and overdue ETAs. Garbage in, garbage rendered.
+- **Tasks are whatever agents write.** The board renders faithfully,
+  including empty columns and overdue ETAs. Garbage in, garbage rendered —
+  but at least the garbage is obvious, which is the point.
 
 ## Files
 
@@ -121,6 +145,7 @@ files are read through the machine connection. Scanning is continuous (every
 - `tasks-md.md` — the format and workflow spec your agents follow (same file,
   at the repo root for reading)
 - `agents-instruction.md` — the ready-to-paste instruction for agent configs
+- `DESIGN.md` — the philosophy and design decisions, and the reasoning behind them
 - `RECIPE.md` — the build brief, for rebuilding the mod from scratch
 
 ## License
