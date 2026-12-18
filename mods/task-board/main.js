@@ -1,5 +1,5 @@
 import { View, div } from "gpui-kit";
-import { h_flex, v_flex } from "gpui-base";
+import { h_flex, v_flex, Textarea, TextareaState } from "gpui-base";
 import { agents, terminals, panes, spaces, run, theme, checking, window, readTextFile, writeTextFile, exec, appHome, home, hc, props, openOverlay, closeOverlay } from "herdr";
 
 // TaskBoard: renders every project's `.tasks.md` as an aggregated kanban.
@@ -157,7 +157,13 @@ function b64(s) {
 export default class TaskBoard extends View {
   init(_props, cx) {
     this.snap = { phase: "loading" };
-    if (_props?.detail) { this.copiedAt = {}; return; }
+    if (_props?.detail) {
+      this.copiedAt = {};
+      this.startMode = _props.detail.startMode ?? null;
+      this.startInput = TextareaState.new({ rows: 9 });
+      if (this.startMode) this.startInput.set_value(this.buildStartPrompt(_props.detail, this.startMode));
+      return;
+    }
     this.showHelp = false;
     this.installState = {}; // pkey -> "busy" | "done" | error message
     this.copiedAt = {};
@@ -312,7 +318,7 @@ export default class TaskBoard extends View {
       .children(bits.map((b) => div().text_color(b.color).child(b.text)));
   }
 
-  card(t, task, colName, now, badge, machine) {
+  card(t, task, colName, now, badge, machine, root, spaceId) {
     const subsDone = task.subs.filter((s) => s.done).length;
     const tooltip = [task.notes.join("\n"), task.subs.length ? task.subs.map((s) => `${s.done ? "☑" : "☐"} ${s.text}`).join("\n") : ""]
       .filter(Boolean).join("\n\n");
@@ -345,10 +351,30 @@ export default class TaskBoard extends View {
           .child(nudged ? "nudged ✓" : "nudge ↻");
       }
     }
+    // Start/orphan actions: Next/Backlog offers a start; a non-Done task whose
+    // agent died is orphaned — "needs you" plus a restart. Both open the detail
+    // dialog straight into start mode; the file itself is never the trigger.
+    const agentRes = task.meta.agent ? this.resolveAgent(task.meta.agent, machine) : null;
+    const deadAgent = agentRes?.kind === "dead";
+    const canStart = (colName === "Next" || colName === "Backlog") && !deadAgent;
+    const orphaned = !canStart && colName !== "Done" && deadAgent;
+    let actionBtn = null;
+    if (canStart || orphaned) {
+      const mode = canStart ? "start" : "restart";
+      actionBtn = div().flex_none().text_size(10).cursor_pointer()
+        .text_color(canStart ? t.done : t.blocked)
+        .hover((x) => x.text_color(t.foreground))
+        .tooltip(canStart ? "Start this task: review the prompt, spawn an agent" : "The agent ended — restart with a new one")
+        .on_click((e, cx) => {
+          cx.stop_propagation();
+          this.openDetail(task, colName, machine, badge, root, spaceId, mode);
+        })
+        .child(canStart ? "▶ start" : "⟳ restart");
+    }
     return v_flex().px(10).py(8).gap(5).rounded(8).flex_none()
       .bg(t.canvas).border(1).border_color(t.border).cursor_pointer()
       .hover((x) => x.border_color(t.dim))
-      .on_click(() => this.openDetail(task, colName, machine, badge))
+      .on_click(() => this.openDetail(task, colName, machine, badge, root, spaceId))
       .when(Boolean(tooltip), (el) => el.tooltip(wrapTip(tooltip)))
       .child(h_flex().gap(6).items_start()
         .child(div().flex_1().min_w(0).font_medium().text_color(t.foreground).child(task.title))
@@ -361,7 +387,9 @@ export default class TaskBoard extends View {
         .when(task.subs.length > 0, (el) => el.child(
           div().flex_none().text_size(10.5).text_color(subsDone === task.subs.length ? t.done : t.dim)
             .child(`☑ ${subsDone}/${task.subs.length}`)))
-        .when(Boolean(nudge), (el) => el.child(nudge)));
+        .when(Boolean(nudge), (el) => el.child(nudge))
+        .when(orphaned, (el) => el.child(div().flex_none().text_size(10).text_color(t.blocked).child("needs you")))
+        .when(Boolean(actionBtn), (el) => el.child(actionBtn)));
   }
 
   column(t, col, now) {
@@ -372,7 +400,7 @@ export default class TaskBoard extends View {
         .child(div().font_semibold().text_color(t.foreground).child(col.name))
         .child(div().text_color(t.dim).text_size(11.5).child(String(col.tasks.length))))
       .child(v_flex().flex_1().min_h(0).gap(6).px(2).overflow_y_scrollbar().mode("hover")
-        .children(col.tasks.map((item) => this.card(t, item.task, col.name, now, item.badge, item.machine)))
+        .children(col.tasks.map((item) => this.card(t, item.task, col.name, now, item.badge, item.machine, item.root, item.spaceId)))
         .when(col.tasks.length === 0, (el) => el.child(div().p(8).text_size(11.5).text_color(t.dim).child("—"))));
   }
 
@@ -578,7 +606,7 @@ export default class TaskBoard extends View {
 
   // Click a card: centered dialog with every part of the task and a copy
   // button per part. Same mod, detail mode via props — no second mod needed.
-  openDetail(task, colName, machine, badge) {
+  openDetail(task, colName, machine, badge, root, spaceId, startMode) {
     openOverlay({
       mod: "task-board",
       kind: "dialog",
@@ -586,11 +614,45 @@ export default class TaskBoard extends View {
       height: 0.65,
       props: {
         detail: {
-          title: task.title, col: colName, machine, project: badge ?? null,
+          title: task.title, col: colName, machine, project: badge ?? null, root, spaceId,
           meta: task.meta, notes: task.notes, subs: task.subs, raw: task.raw ?? `### ${task.title}`,
+          startMode: startMode ?? null,
         },
       },
     });
+  }
+
+  buildStartPrompt(d, mode) {
+    const ctx = (d.notes ?? []).join("\n").trim();
+    const base = mode === "restart"
+      ? `The task "${d.title}" in .tasks.md is marked Doing, but the agent working on it has ended. Take it over: set agent: to your terminal id ($HC_TERMINAL_ID), re-estimate eta:, then continue the work.`
+      : `Work on the task "${d.title}" tracked in .tasks.md at this project's root. Move it to Doing: set started: to now and agent: to your terminal id ($HC_TERMINAL_ID), refresh eta:. Then do the work itself.`;
+    return ctx ? `${base}\n\nContext from the task notes:\n${ctx}` : base;
+  }
+
+  // Spawning is the only way a board action can start real work: editing the
+  // file moves no muscle. Program priority hd-agent → pi → claude, probed in
+  // PATH plus the usual install dirs (non-login shells miss them).
+  async spawnTaskAgent(d, prompt) {
+    const machine = d.machine ?? null;
+    const det = await exec("sh", ["-c", 'for c in hd-agent pi claude; do p=$(command -v $c 2>/dev/null) && { echo "$p"; break; }; for dd in "$HOME/.bun/bin" "$HOME/.local/bin" /opt/homebrew/bin /usr/local/bin; do [ -x "$dd/$c" ] && { echo "$dd/$c"; break 2; }; done; done'], { on: machine, timeout: 10000 });
+    const prog = (det.stdout ?? "").trim().split("\n")[0];
+    if (!prog) return { error: "no agent program found (hd-agent, pi, claude)" };
+    let sid = d.spaceId ?? "";
+    if (machine && sid.startsWith(machine + "/")) sid = sid.slice(machine.length + 1);
+    const hex = () => "0123456789abcdef"[Math.floor(Math.random() * 16)];
+    const tabLocal = "tb" + Array.from({ length: 32 }, hex).join("");
+    const name = "task-" + Array.from({ length: 6 }, hex).join("");
+    const args = ["run", "--keep", "--bg", "--no-parent"];
+    if (machine) args.push("--on", machine);
+    if (sid) args.push("--label", `herdr.space=${sid}`);
+    args.push("--label", `herdr.tab=${tabLocal}`, "--name", name, "--cwd", d.root, "--",
+      "sh", "-c", 'PATH="$HOME/.bun/bin:$PATH" exec "$@"', "sh", prog, prompt);
+    const r = await hc(args);
+    if (r?.code !== undefined && r.code !== 0) return { error: `hc run failed: ${(r.stderr ?? "").trim().slice(0, 120)}` };
+    const qtab = machine ? `${machine}/${tabLocal}` : tabLocal;
+    try { run("tab.select", { id: qtab }); } catch { }
+    return { ok: true, program: prog.split("/").pop() };
   }
 
   detailCopyBtn(t, key, text, label) {
@@ -626,7 +688,53 @@ export default class TaskBoard extends View {
       .child(copied ? "✓" : "⧉");
   }
 
+  startView(t, d) {
+    const busy = this.spawnState === "busy";
+    const err = typeof this.spawnState === "string" && this.spawnState.startsWith("error:") ? this.spawnState.slice(6) : null;
+    const close = (e, cx) => { cx.stop_propagation(); closeOverlay(props().overlay); };
+    return v_flex().size_full().p(14).gap(10)
+      .child(h_flex().gap(8).items_center().flex_none()
+        .child(div().flex_1().min_w(0).text_size(15).font_semibold().text_color(t.foreground)
+          .child(this.startMode === "restart" ? "Restart task" : "Start task"))
+        .child(div().flex_none().text_size(13).cursor_pointer().text_color(t.dim)
+          .hover((x) => x.text_color(t.foreground)).tooltip("Close (Esc)")
+          .on_click(close).child("✕")))
+      .child(div().flex_none().text_size(12).text_color(t.muted).truncate().child(d.title))
+      .child(div().flex_none().text_size(10.5).text_color(t.dim)
+        .child(`${d.project ?? d.root?.split("/").pop() ?? ""}${d.machine ? ` · ${d.machine}` : ""} — review the prompt, edit as needed, then spawn`))
+      .child(div().flex_1().min_h(0).rounded(6).bg(t.canvas).border(1).border_color(t.border).p(8)
+        .child(Textarea.new(this.startInput)))
+      .when(Boolean(err), (el) => el.child(div().flex_none().text_size(11).text_color(t.blocked).child(err)))
+      .child(h_flex().gap(8).items_center().flex_none()
+        .child(h_flex().h(24).px(10).rounded(6).flex_none().items_center().cursor_pointer()
+          .text_size(11.5).text_color(busy ? t.dim : t.foreground)
+          .bg(busy ? t.hover : t.selected)
+          .when(!busy, (el) => el.hover((x) => x.bg(t.hover)))
+          .on_click((e, cx) => {
+            cx.stop_propagation();
+            if (busy) return;
+            const prompt = this.startInput.value().trim();
+            if (!prompt) return;
+            this.spawnState = "busy";
+            cx.notify();
+            cx.spawn(async (cx) => {
+              const r = await this.spawnTaskAgent(d, prompt);
+              this.spawnState = r.error ? `error:${r.error}` : "done";
+              cx.notify();
+              if (r.ok) closeOverlay(props().overlay);
+            });
+          })
+          .child(busy ? "spawning…" : "▶ spawn & start"))
+        .child(div().flex_none().text_size(11).cursor_pointer().text_color(t.dim)
+          .hover((x) => x.text_color(t.foreground))
+          .on_click((e, cx) => { cx.stop_propagation(); this.startMode = null; cx.notify(); })
+          .child("back"))
+        .child(div().flex_1())
+        .child(div().text_size(10).text_color(t.dim).child("hd-agent → pi → claude · new tab in the project's space")));
+  }
+
   detailView(t, d) {
+    if (this.startMode) return this.startView(t, d);
     const close = (e, cx) => { cx.stop_propagation(); closeOverlay(props().overlay); };
     const fakeTask = { title: d.title, meta: d.meta ?? {}, notes: d.notes ?? [], subs: d.subs ?? [] };
     const chip = this.agentChip(t, fakeTask, d.machine);
@@ -676,6 +784,23 @@ export default class TaskBoard extends View {
       .child(h_flex().gap(8).items_center().flex_none().pt(2)
         .child(this.detailCopyBtn(t, "dtitle", d.title, "title"))
         .child(this.detailCopyBtn(t, "dall", d.raw, "all (markdown)"))
+        .when(Boolean(d.root), (el) => el.child((() => {
+          const dead = d.meta?.agent && !agents().some((a) => a.address === d.meta.agent || a.address.endsWith("/" + d.meta.agent)) && !terminals().some((x) => x.address === d.meta.agent);
+          const mode = (d.col === "Next" || d.col === "Backlog") ? "start" : (d.col !== "Done" && d.meta?.agent ? "restart" : "start");
+          return h_flex().h(22).px(8).rounded(6).flex_none().items_center().gap(5).cursor_pointer()
+            .text_size(11).text_color(t.done)
+            .border(1).border_color(t.border)
+            .hover((x) => x.bg(t.hover))
+            .tooltip("Review the prompt and spawn an agent for this task")
+            .on_click((e, cx) => {
+              cx.stop_propagation();
+              this.startMode = mode;
+              this.startInput.set_value(this.buildStartPrompt(d, mode));
+              cx.notify();
+            })
+            .child(div().text_size(11).child("▶"))
+            .child("start");
+        })()))
         .child(div().flex_1())
         .child(div().text_size(10).text_color(t.dim).child("click outside or Esc to close")));
   }
@@ -881,7 +1006,7 @@ export default class TaskBoard extends View {
         for (const col of x.columns) {
           if (!byCol.has(col.name)) byCol.set(col.name, { name: col.name, tasks: [] });
           const bucket = byCol.get(col.name);
-          for (const task of col.tasks) bucket.tasks.push({ task, badge: multi ? x.name : null, machine: x.machine });
+          for (const task of col.tasks) bucket.tasks.push({ task, badge: multi ? x.name : null, machine: x.machine, root: x.root, spaceId: x.spaceId });
         }
       }
       const known = ORDER.filter((name) => byCol.has(name));
