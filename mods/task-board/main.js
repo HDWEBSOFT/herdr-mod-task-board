@@ -16,20 +16,25 @@ const SPEC_RAW = "https://raw.githubusercontent.com/HDWEBSOFT/herdr-mod-task-boa
 
 // Compressed, self-contained prompt: paste into any agent in a project.
 const QUICK_PROMPT = `Track your work in \`.tasks.md\` at this project's root (create it if missing).
-Format: \`## \` sections are columns — Backlog, Next, Doing, Blocked, Done —
+Format: \`## \` sections are columns — Backlog, Next, Doing, Blocked, Done (create Cancelled when needed) —
 and \`### \` headings are tasks. Under a task heading, \`- key: value\` lines are
 metadata: \`agent\` (your terminal id, in $HC_TERMINAL_ID), \`started\`, \`eta\`,
 \`done\` — local time \`YYYY-MM-DD HH:mm\`; eta is a point in time, not a duration.
 \`- [ ]\` lines are subtasks; any other text is notes.
-EVERY work request touches a task — judge the work not the prompt. Your FIRST action: continuing earlier work → update the task it belongs to; otherwise move the matching task to Doing — create it if missing — with started+agent; if the request matches a task in Backlog/Next/Blocked move THAT one, no duplicates; adopt Doing tasks whose agent is gone. Blocked: move to
-Blocked and say why in notes. Done: move to Done and set done — never delete;
-finished tasks. Cancelled (create the section when needed): move abandoned work there and say why in notes. Rewrite atomically (write .tasks.md.tmp, then rename) and
-preserve every task you didn't touch verbatim; if the file changed since you
-read it, re-read and merge. Only track substantive multi-step work — not quick
-questions or trivial edits. Write task titles and notes in the language the user speaks with you. Full spec: ${SPEC_URL}`;
+EVERY work request touches a task — judge the work, not the prompt. FIRST action:
+continuing earlier work → update the task it belongs to; otherwise move the
+matching task to Doing — create it if missing — with started+agent; a request
+matching a task in Backlog/Next/Blocked moves THAT one, no duplicates; adopt
+Doing tasks whose agent is gone. Blocked: move to Blocked, say why in notes.
+Done: move BEFORE reporting completion — never after; never delete finished
+tasks. Cancelled: abandoned work, say why in notes. Rewrite atomically
+(.tasks.md.tmp then rename), preserve every task you didn't touch verbatim; if
+the file changed since you read it, re-read and merge. Only pure chat leaves
+the file untouched; when in doubt, track. Write titles and notes in the
+language the user speaks with you. Full spec: ${SPEC_URL}`;
 
 // Canonical instruction line for global configs and project AGENTS.md files.
-const INSTRUCTION = "Track work in `.tasks.md` per ~/.config/herdr-app/tasks-md.md (read the spec first). Every work request touches a task — judge the work, not the prompt: before anything else, create the task under Doing with started:/agent: your terminal id, or if it continues earlier work, update the task it belongs to (adopting it if a previous session left it). Only pure chat leaves the file untouched; when in doubt, track.";
+const INSTRUCTION = "Track work in `.tasks.md` per ~/.config/herdr-app/tasks-md.md (read the spec first). Every work request touches a task — judge the work, not the prompt: before anything else, create the task under Doing with started:/agent: your terminal id, or if it continues earlier work, update the task it belongs to (adopting it if a previous session left it). Finish file-first: move to Done BEFORE reporting completion. Only pure chat leaves the file untouched; when in doubt, track.";
 
 const SNIPPET = `# Tasks tracking
 
@@ -44,7 +49,9 @@ your own \`agent:\` id. Otherwise create the task under \`## Doing\` with
 \`started:\` now and \`agent:\` your terminal id ($HC_TERMINAL_ID); if it matches
 a task in Backlog/Next/Blocked, move THAT one — no duplicates. Then keep it
 current as you go: tick subtasks, re-estimate, move to Blocked/Done — the user
-follows your work on a live board.
+follows your work on a live board. Finishing means the file first: move the
+task to Done BEFORE you report completion — your report is invisible on the
+board if the file doesn't say it.
 
 Only pure conversation — questions answered directly in chat — leaves the file
 untouched. When in doubt, track: a small extra task costs nothing, invisible
@@ -418,6 +425,18 @@ export default class TaskBoard extends View {
             .child(`☑ ${subsDone}/${task.subs.length}`)))
         .when(Boolean(nudge), (el) => el.child(nudge))
         .when(orphaned, (el) => el.child(div().flex_none().text_size(10).text_color(t.blocked).child("needs you")))
+        .when(orphaned && task.subs.length > 0 && subsDone === task.subs.length, (el) => el.child(
+          div().flex_none().text_size(10).cursor_pointer().text_color(t.done)
+            .hover((x) => x.text_color(t.foreground))
+            .tooltip("Every subtask is ticked and the agent is gone — likely finished without updating the file. Move to Done.")
+            .on_click((_e, cx) => {
+              cx.stop_propagation();
+              cx.spawn(async (cx) => {
+                await this.moveTask({ title: task.title, machine, root, col: colName }, "Done");
+                cx.notify();
+              });
+            })
+            .child("✓ done?")))
         .when(!orphaned && (colName === "Doing" || colName === "Blocked") && agentRes?.kind === "agent"
           && agentRes.agent.status === "blocked",
           (el) => el.child(div().flex_none().text_size(10).cursor_pointer().text_color(t.blocked)
