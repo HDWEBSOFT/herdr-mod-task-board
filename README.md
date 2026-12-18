@@ -20,6 +20,9 @@ Codex, or a shell script — with zero plugins or services.
   (Backlog · Next · Doing · Blocked · Done). Filter chips per project, grouped
   by space, or "All".
 - **Overdue nudges.** A task past its eta whose agent is still alive shows a
+- **Detail dialog** — click any card for a centered detail view with copy
+  buttons per part: title, notes, subtasks, or the whole task as markdown.
+  The card's own small copy button copies just the title.
   **nudge** action: one click sends the agent a message asking it to
   re-estimate — the file stays the agent's to write.
 - **Built-in onboarding.** Projects that aren't tracked yet show up in a

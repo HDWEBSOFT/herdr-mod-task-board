@@ -1,6 +1,6 @@
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { agents, terminals, panes, spaces, run, theme, checking, window, readTextFile, writeTextFile, exec, appHome, home, hc } from "herdr";
+import { agents, terminals, panes, spaces, run, theme, checking, window, readTextFile, writeTextFile, exec, appHome, home, hc, props, openOverlay, closeOverlay } from "herdr";
 
 // TaskBoard: renders every project's `.tasks.md` as an aggregated kanban.
 // Format spec: tasks-md.md in this mod folder (installed to
@@ -157,6 +157,7 @@ function b64(s) {
 export default class TaskBoard extends View {
   init(_props, cx) {
     this.snap = { phase: "loading" };
+    if (_props?.detail) { this.copiedAt = {}; return; }
     this.showHelp = false;
     this.installState = {}; // pkey -> "busy" | "done" | error message
     this.copiedAt = {};
@@ -345,7 +346,9 @@ export default class TaskBoard extends View {
       }
     }
     return v_flex().px(10).py(8).gap(5).rounded(8).flex_none()
-      .bg(t.canvas).border(1).border_color(t.border)
+      .bg(t.canvas).border(1).border_color(t.border).cursor_pointer()
+      .hover((x) => x.border_color(t.dim))
+      .on_click(() => this.openDetail(task, colName, machine, badge))
       .when(Boolean(tooltip), (el) => el.tooltip(wrapTip(tooltip)))
       .child(h_flex().gap(6).items_start()
         .child(div().flex_1().min_w(0).font_medium().text_color(t.foreground).child(task.title))
@@ -563,14 +566,115 @@ export default class TaskBoard extends View {
     return div().flex_none().text_size(10).cursor_pointer()
       .text_color(copied ? t.done : t.dim)
       .hover((x) => x.text_color(t.foreground))
-      .tooltip(copied ? "Copied" : "Copy task as markdown")
+      .tooltip(copied ? "Copied" : "Copy title — click the card for more")
       .on_click((e, cx) => {
         cx.stop_propagation();
-        cx.write_to_clipboard(task.raw || `### ${task.title}`);
+        cx.write_to_clipboard(task.title);
         (this.copiedAt = this.copiedAt || {})[key] = Date.now();
         cx.notify();
       })
       .child(copied ? "copied ✓" : "copy");
+  }
+
+  // Click a card: centered dialog with every part of the task and a copy
+  // button per part. Same mod, detail mode via props — no second mod needed.
+  openDetail(task, colName, machine, badge) {
+    openOverlay({
+      mod: "task-board",
+      kind: "dialog",
+      width: 560,
+      props: {
+        detail: {
+          title: task.title, col: colName, machine, project: badge ?? null,
+          meta: task.meta, notes: task.notes, subs: task.subs, raw: task.raw ?? `### ${task.title}`,
+        },
+      },
+    });
+  }
+
+  detailCopyBtn(t, key, text, label) {
+    const copied = this.copiedAt?.[key] && Date.now() - this.copiedAt[key] < 4000;
+    return h_flex().h(22).px(8).rounded(6).flex_none().items_center().gap(5).cursor_pointer()
+      .text_size(11).text_color(copied ? t.done : t.muted)
+      .when(copied, (el) => el)
+      .hover((x) => x.bg(t.hover).text_color(t.foreground))
+      .border(1).border_color(t.border)
+      .tooltip(copied ? "Copied" : `Copy ${label}`)
+      .on_click((e, cx) => {
+        cx.stop_propagation();
+        cx.write_to_clipboard(text);
+        (this.copiedAt = this.copiedAt || {})[key] = Date.now();
+        cx.notify();
+      })
+      .child(div().text_size(11).child("⧉"))
+      .child(copied ? "copied ✓" : label);
+  }
+
+  detailSectionCopy(t, key, text) {
+    const copied = this.copiedAt?.[key] && Date.now() - this.copiedAt[key] < 4000;
+    return div().flex_none().text_size(11).cursor_pointer()
+      .text_color(copied ? t.done : t.dim)
+      .hover((x) => x.text_color(t.foreground))
+      .tooltip(copied ? "Copied" : "Copy this section")
+      .on_click((e, cx) => {
+        cx.stop_propagation();
+        cx.write_to_clipboard(text);
+        (this.copiedAt = this.copiedAt || {})[key] = Date.now();
+        cx.notify();
+      })
+      .child(copied ? "✓" : "⧉");
+  }
+
+  detailView(t, d) {
+    const close = (e, cx) => { cx.stop_propagation(); closeOverlay(props().overlay); };
+    const fakeTask = { title: d.title, meta: d.meta ?? {}, notes: d.notes ?? [], subs: d.subs ?? [] };
+    const chip = this.agentChip(t, fakeTask, d.machine);
+    const timing = this.timingLine(t, fakeTask, d.col, Date.now());
+    const colColor = t[{ Backlog: "dim", Next: "idle", Doing: "working", Blocked: "blocked", Done: "done" }[d.col] ?? "dim"] ?? t.dim;
+
+    const secs = v_flex().gap(10).flex_none();
+    if ((d.notes ?? []).length) {
+      secs.child(v_flex().gap(4).flex_none()
+        .child(h_flex().gap(6).items_center()
+          .child(div().text_size(10).font_semibold().text_color(t.dim).child("NOTES"))
+          .child(this.detailSectionCopy(t, "dnotes", d.notes.join("\n"))))
+        .child(div().flex_none().max_h(220).overflow_y_scrollbar().mode("hover").rounded(6).bg(t.canvas)
+          .border(1).border_color(t.border).p(8).text_size(12).text_color(t.muted)
+          .child(d.notes.join("\n"))));
+    }
+    if ((d.subs ?? []).length) {
+      const done = d.subs.filter((x) => x.done).length;
+      const subText = d.subs.map((x) => `- [${x.done ? "x" : " "}] ${x.text}`).join("\n");
+      secs.child(v_flex().gap(4).flex_none()
+        .child(h_flex().gap(6).items_center()
+          .child(div().text_size(10).font_semibold().text_color(t.dim).child(`SUBTASKS ${done}/${d.subs.length}`))
+          .child(this.detailSectionCopy(t, "dsubs", subText)))
+        .child(v_flex().gap(3).flex_none().max_h(180).overflow_y_scrollbar().mode("hover").rounded(6).bg(t.canvas)
+          .border(1).border_color(t.border).p(8)
+          .children(d.subs.map((x) => h_flex().gap(6).items_center().flex_none()
+            .child(div().flex_none().text_size(11).text_color(x.done ? t.done : t.dim).child(x.done ? "☑" : "☐"))
+            .child(div().text_size(12).text_color(x.done ? t.dim : t.foreground).child(x.text))))));
+    }
+
+    return v_flex().size_full().p(14).gap(10)
+      .child(h_flex().gap(8).items_start().flex_none()
+        .child(div().flex_1().min_w(0).text_size(15).font_semibold().text_color(t.foreground).child(d.title))
+        .child(div().flex_none().text_size(13).cursor_pointer().text_color(t.dim)
+          .hover((x) => x.text_color(t.foreground)).tooltip("Close (Esc)")
+          .on_click(close).child("✕")))
+      .child(h_flex().gap(8).items_center().flex_none()
+        .child(div().flex_none().size(8).rounded_full().bg(colColor))
+        .child(div().text_size(11.5).text_color(t.foreground).child(d.col))
+        .when(Boolean(d.project), (el) => el.child(div().text_size(11).text_color(t.dim)
+          .child(`${d.project}${d.machine ? ` · ${d.machine}` : ""}`))))
+      .when(Boolean(timing), (el) => el.child(timing))
+      .when(Boolean(chip), (el) => el.child(h_flex().flex_none().child(chip)))
+      .child(secs)
+      .child(h_flex().gap(8).items_center().flex_none().pt(2)
+        .child(this.detailCopyBtn(t, "dtitle", d.title, "title"))
+        .child(this.detailCopyBtn(t, "dall", d.raw, "all (markdown)"))
+        .child(div().flex_1())
+        .child(div().text_size(10).text_color(t.dim).child("click outside or Esc to close")));
   }
 
   copyButton(t, key, label) {
@@ -691,6 +795,8 @@ export default class TaskBoard extends View {
 
   render(cx) {
     const t = theme();
+    const d = props()?.detail;
+    if (d) return this.detailView(t, d);
     const now = Date.now();
     const snap = this.snap;
     const projects = snap.projects ?? [];
