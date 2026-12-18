@@ -1,0 +1,70 @@
+# `.tasks.md` — task tracking for agents
+
+A project tracks its work in `.tasks.md` at the project root (the git root of the
+working folder). The file is gitignored working state — do not commit it, do not
+delete it. A Herdr TaskBoard renders this file; keep it well-formed so the board
+stays accurate. Update it as you work: starting, re-estimating, blocking and
+finishing tasks all edit this file. Updates are cheap and expected often.
+
+## Format
+
+`## ` headings are columns (the task's state). Recognized columns, in board order:
+`Backlog`, `Next`, `Doing`, `Blocked`, `Done`. Use only the ones you need.
+`### ` headings inside a column are tasks; a task is its heading line plus
+everything up to the next `###` or `##` heading.
+
+```markdown
+# Tasks
+
+## Doing
+
+### Fix renewal double-charge
+- agent: macmini/t7
+- started: 2026-12-17 14:30
+- eta: 2026-12-17 17:00
+
+Investigating webhook race in staging.
+
+- [x] reproduce in staging
+- [ ] patch webhook handler
+- [ ] regression test
+
+## Next
+
+### Roadmap Q1 review
+
+## Done
+
+### Migrate checkout to v2
+- started: 2026-12-16 09:00
+- done: 2026-12-16 12:20
+```
+
+Rules:
+
+- **Metadata**: `- key: value` lines immediately under the task heading.
+  Known keys: `agent`, `started`, `eta`, `done`. Unknown keys are fine but ignored.
+  Timestamps are local time `YYYY-MM-DD HH:mm`; `eta` is a point in time, not a duration.
+- **Subtasks**: `- [ ]` / `- [x]` lines in the body. Tick them as they finish.
+- Any other text in the body is notes — short, current, free-form.
+- One task per `###` heading; keep titles under ~80 chars.
+
+## Workflow
+
+- **Starting work**: add or move the task under `## Doing`, set
+  `started:` to now and `agent:` to your own terminal id — it is in the
+  `HC_TERMINAL_ID` environment variable (e.g. `agent: macmini/t7`, or a bare `t7`
+  on a local-only machine). Set `eta:` when you have an estimate; update it
+  whenever the estimate changes.
+- **Blocked**: move the task to `## Blocked` and say why in the notes.
+  Move it back to `## Doing` (and refresh `started:`) when unblocked.
+- **Done**: move the task to `## Done` and set `done:` to now. Do not remove
+  finished tasks — the board reads Done as history. Do not edit or delete other
+  agents' tasks except when they are clearly abandoned.
+- **Never drop content**: when editing, rewrite the whole file with every task
+  you did not touch preserved verbatim.
+- **Write atomically**: write `.tasks.md.tmp` then rename it over `.tasks.md`,
+  so a concurrent reader never sees a half-written file. If the file changed
+  since you read it, re-read and merge your update instead of overwriting.
+- If `.tasks.md` does not exist and the user asks you to track work, create it
+  with the `# Tasks` heading and the empty columns you need.

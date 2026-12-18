@@ -1,0 +1,739 @@
+import { View, div } from "gpui-kit";
+import { h_flex, v_flex } from "gpui-base";
+import { agents, terminals, panes, spaces, run, theme, checking, window, readTextFile, writeTextFile, exec, appHome, home, hc } from "herdr";
+
+// TaskBoard: renders every project's `.tasks.md` as an aggregated kanban.
+// Format spec: tasks-md.md in this mod folder (installed to
+// ~/.config/herdr-app/tasks-md.md on each machine for agents to read).
+// Task data is read-only; the only writes are explicit Install clicks.
+
+const ORDER = ["Backlog", "Next", "Doing", "Blocked", "Done"];
+const COLORS = { Backlog: "dim", Next: "idle", Doing: "working", Blocked: "blocked", Done: "done" };
+
+const SPEC_URL = "https://github.com/HDWEBSOFT/herdr-mod-task-board/blob/main/tasks-md.md";
+const SPEC_RAW = "https://raw.githubusercontent.com/HDWEBSOFT/herdr-mod-task-board/main/tasks-md.md";
+
+// Compressed, self-contained prompt: paste into any agent in a project.
+const QUICK_PROMPT = `Track your work in \`.tasks.md\` at this project's root (create it if missing).
+Format: \`## \` sections are columns — Backlog, Next, Doing, Blocked, Done —
+and \`### \` headings are tasks. Under a task heading, \`- key: value\` lines are
+metadata: \`agent\` (your terminal id, in $HC_TERMINAL_ID), \`started\`, \`eta\`,
+\`done\` — local time \`YYYY-MM-DD HH:mm\`; eta is a point in time, not a duration.
+\`- [ ]\` lines are subtasks; any other text is notes.
+Starting work: move the task to Doing, set started and agent. Blocked: move to
+Blocked and say why in notes. Done: move to Done and set done — never delete
+finished tasks. Rewrite atomically (write .tasks.md.tmp, then rename) and
+preserve every task you didn't touch verbatim; if the file changed since you
+read it, re-read and merge. Only track substantive multi-step work — not quick
+questions or trivial edits. Full spec: ${SPEC_URL}`;
+
+// Canonical instruction line for global configs and project AGENTS.md files.
+const INSTRUCTION = "Track work in `.tasks.md` per ~/.config/herdr-app/tasks-md.md (read the spec before creating or editing the file; keep it current as you start, re-estimate, block and finish tasks).";
+
+const SNIPPET = `# Tasks tracking
+
+${INSTRUCTION}
+
+Only track real tasks: multi-step work the user asked for. Do NOT create
+\`.tasks.md\` for quick questions, one-off lookups, or trivial edits, and never
+create it outside a project (home folder, /tmp, or a directory that is not the
+user's project).`;
+
+const SPEC_INSTALL_CMD = `mkdir -p ~/.config/herdr-app && curl -fsSL -o ~/.config/herdr-app/tasks-md.md ${SPEC_RAW}`;
+
+const SKELETON = "# Tasks\n\n## Next\n\n## Doing\n\n## Done\n";
+
+function parseTs(s) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})\s+(\d{1,2}):(\d{2})/.exec((s ?? "").trim());
+  if (!m) return null;
+  return new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]).getTime();
+}
+
+function parseTasks(text) {
+  const columns = [];
+  let col = null, task = null, metaZone = false;
+  for (const raw of text.replace(/\r\n/g, "\n").split("\n")) {
+    const line = raw.replace(/\s+$/, "");
+    let m;
+    if ((m = /^##\s+(.+)/.exec(line))) {
+      col = { name: m[1].trim(), tasks: [] };
+      columns.push(col);
+      task = null;
+    } else if ((m = /^###\s+(.+)/.exec(line)) && col) {
+      task = { title: m[1].trim(), meta: {}, notes: [], subs: [] };
+      col.tasks.push(task);
+      metaZone = true;
+    } else if (task && (m = /^[-*]\s+(\w[\w-]*)\s*:\s*(.+)$/.exec(line.trim())) && metaZone) {
+      task.meta[m[1]] = m[2].trim();
+    } else if (task && (m = /^[-*]\s+\[( |x|X)\]\s+(.*)$/.exec(line.trim()))) {
+      task.subs.push({ done: m[1].toLowerCase() === "x", text: m[2].trim() });
+      metaZone = false;
+    } else if (task && line.trim() && !/^#/.test(line)) {
+      task.notes.push(line.trim());
+      metaZone = false;
+    } else if (task && !line.trim()) {
+      metaZone = false;
+    }
+  }
+  return columns;
+}
+
+function age(ms) {
+  if (ms < 0) ms = 0;
+  const minutes = Math.floor(ms / 60000);
+  if (minutes < 1) return "<1m";
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h${minutes % 60 ? ` ${minutes % 60}m` : ""}`;
+  return `${Math.floor(hours / 24)}d`;
+}
+
+function clockTime(ms) {
+  const d = new Date(ms);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+// Tooltips are plain unwrapped strings drawn by the shell, so wrap here.
+function wrapTip(text, width = 110, maxLines = 30) {
+  const out = [];
+  for (const line of text.split("\n")) {
+    if (line.length <= width) { out.push(line); continue; }
+    let rest = line;
+    while (rest.length > width) {
+      let cut = rest.lastIndexOf(" ", width);
+      if (cut < width * 0.4) cut = width;
+      out.push(rest.slice(0, cut));
+      rest = rest.slice(cut).trimStart();
+    }
+    if (rest) out.push(rest);
+  }
+  if (out.length > maxLines) {
+    return out.slice(0, maxLines).join("\n") + `\n… (${out.length - maxLines} more lines)`;
+  }
+  return out.join("\n");
+}
+
+function b64(s) {
+  const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  const bytes = new TextEncoder().encode(s);
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 3) {
+    const a = bytes[i], b = bytes[i + 1], c = bytes[i + 2];
+    out += chars[a >> 2] + chars[((a & 3) << 4) | (b >> 4)] +
+      (b === undefined ? "=" : chars[((b & 15) << 2) | (c >> 6)]) +
+      (c === undefined ? "=" : chars[c & 63]);
+  }
+  return out;
+}
+
+export default class TaskBoard extends View {
+  init(_props, cx) {
+    this.snap = { phase: "loading" };
+    this.showHelp = false;
+    this.installState = {}; // pkey -> "busy" | "done" | error message
+    this.copiedKey = null;
+    const poll = (cx) => {
+      cx.spawn(async (cx) => {
+        await this.reload();
+        cx.notify();
+      });
+    };
+    cx.spawn(async (cx) => { await this.reload(); cx.notify(); });
+    if (!checking()) {
+      cx.timer.every(5000, poll);
+      cx.timer.every(30000, (cx) => { if (window()?.visible) cx.notify(); });
+    }
+  }
+
+  // Every space on every machine is a candidate project: its terminal cwd's
+  // git root (or the folder itself outside git). Spaces sharing a root merge.
+  projectContexts() {
+    const out = new Map();
+    for (const space of spaces()) {
+      const machine = space.machine ?? null;
+      const tabIds = new Set(space.tabs.map((t) => t.id));
+      const cwds = [...new Set(panes().filter((x) => x.terminal && x.cwd && tabIds.has(x.tab)).map((x) => x.cwd))];
+      if (space.folder) cwds.push(space.folder);
+      for (const cwd of cwds) {
+        const key = `${machine}|${cwd}`;
+        if (!out.has(key)) out.set(key, { machine, cwd, spaceName: space.name });
+      }
+    }
+    return [...out.values()];
+  }
+
+  async reload() {
+    if (!this.roots) this.roots = new Map(); // machine|cwd -> root
+    if (!this.probes) this.probes = new Map(); // machine|root -> {lastNull, missing, info}
+    const contexts = this.projectContexts();
+    const projects = await Promise.all(contexts.map(async (ctx) => {
+      const key = `${ctx.machine}|${ctx.cwd}`;
+      let cached = this.roots.get(key);
+      if (!cached) {
+        let root, isGit;
+        try {
+          const r = await exec("git", ["rev-parse", "--show-toplevel"], { cwd: ctx.cwd, on: ctx.machine, timeout: 8000 });
+          isGit = r.code === 0 && Boolean(r.stdout.trim());
+          root = isGit ? r.stdout.trim() : ctx.cwd;
+        } catch { root = ctx.cwd; isGit = false; }
+        cached = { root, isGit };
+        this.roots.set(key, cached);
+      }
+      const root = cached.root;
+      const pkey = `${ctx.machine}|${root}`;
+      const info = { machine: ctx.machine, root, isGit: cached.isGit, spaceName: ctx.spaceName, name: root.split("/").filter(Boolean).pop() ?? root };
+      const probe = this.probes.get(pkey);
+      const nowMs = Date.now();
+      if (probe?.missing && nowMs - probe.lastNull < 30000) {
+        probe.info = info;
+        return null;
+      }
+      let text = null;
+      try {
+        text = await readTextFile(`${root}/.tasks.md`, { on: ctx.machine });
+      } catch { text = null; }
+      if (text == null) {
+        this.probes.set(pkey, { lastNull: nowMs, missing: true, info });
+        return null;
+      }
+      this.probes.set(pkey, { missing: false, info });
+      return { ...info, columns: parseTasks(text) };
+    }));
+    // One project per machine|root: a repo reachable from several spaces is a
+    // single project; its group is the alphabetically first space it appears in.
+    const byRoot = new Map();
+    for (const x of projects.filter(Boolean).sort((a, b) =>
+      (a.spaceName ?? "").localeCompare(b.spaceName ?? "") || a.name.localeCompare(b.name))) {
+      const rk = `${x.machine}|${x.root}`;
+      if (!byRoot.has(rk)) byRoot.set(rk, x);
+    }
+    const found = [...byRoot.values()].sort((a, b) => a.name.localeCompare(b.name));
+    const seen = new Set(contexts.map((ctx) => {
+      const cached = this.roots.get(`${ctx.machine}|${ctx.cwd}`);
+      return cached ? `${ctx.machine}|${cached.root}` : null;
+    }).filter(Boolean));
+    const untracked = [...this.probes.entries()]
+      .filter(([k, p]) => p.missing && p.info?.isGit && seen.has(k))
+      .map(([, p]) => p.info)
+      .sort((a, b) => a.name.localeCompare(b.name));
+    this.snap = { phase: "ok", projects: found, untracked, scanned: contexts.length };
+  }
+
+  // Resolve `agent:` against live agents/terminals. Bare ids are core-local to
+  // the machine the file lives on: a bare `t6` in a macmini project's file
+  // means `macmini/t6` ONLY — never a same-named terminal on another machine.
+  resolveAgent(ref, machine) {
+    if (!ref) return null;
+    const want = ref.trim();
+    const target = want.includes("/") ? want : machine ? `${machine}/${want}` : want;
+    const agent = agents().find((a) => a.address === target);
+    if (agent) return { kind: "agent", agent };
+    const term = terminals().find((k) => k.address === target && k.state === "live");
+    if (term) return { kind: "terminal", term };
+    return { kind: "dead", ref: want };
+  }
+
+  agentChip(t, task, machine) {
+    const r = this.resolveAgent(task.meta.agent, machine);
+    if (!r) return null;
+    if (r.kind === "dead") {
+      return h_flex().flex_1().min_w(0).gap(5).items_center().text_size(10.5).text_color(t.dim)
+        .child(div().flex_none().size(6).rounded_full().bg(t.dim))
+        .child(div().truncate().child(`${r.ref} · ended`));
+    }
+    if (r.kind === "agent") {
+      const a = r.agent;
+      const label = a.pane_name || a.title || a.program?.name || a.address;
+      return h_flex().flex_1().min_w(0).gap(5).items_center().text_size(10.5).cursor_pointer()
+        .text_color(t[a.status] ?? t.muted)
+        .hover((s) => s.text_color(t.foreground))
+        .tooltip(`Focus ${label}`)
+        .on_click((_e, cx) => { cx.stop_propagation(); run("agent.focus", { terminal: a.address }); })
+        .child(div().flex_none().size(6).rounded_full().bg(t[a.status] ?? t.dim))
+        .child(div().truncate().child(label.replace(/^[^\p{L}\p{N}]+/u, "").slice(0, 60)));
+    }
+    const k = r.term;
+    return h_flex().flex_1().min_w(0).gap(5).items_center().text_size(10.5).cursor_pointer().text_color(t.muted)
+      .hover((s) => s.text_color(t.foreground))
+      .tooltip(`Peek ${k.name || k.address}`)
+      .on_click((_e, cx) => { cx.stop_propagation(); run("terminal.peek", { terminal: k.address }); })
+      .child(div().flex_none().size(6).rounded_full().bg(t.idle ?? t.dim))
+      .child(div().truncate().child(k.name || k.template || k.address));
+  }
+
+  timingLine(t, task, colName, now) {
+    const bits = [];
+    const started = parseTs(task.meta.started);
+    const eta = parseTs(task.meta.eta);
+    const done = parseTs(task.meta.done);
+    if (colName === "Done") {
+      if (started && done) bits.push({ text: `took ${age(done - started)}`, color: t.done });
+      if (done) bits.push({ text: `done ${age(now - done)} ago`, color: t.dim });
+    } else {
+      if (started) bits.push({ text: `started ${age(now - started)} ago`, color: t.dim });
+      if (eta) {
+        const left = eta - now;
+        bits.push(left < 0
+          ? { text: `eta ${clockTime(eta)} · overdue ${age(-left)}`, color: t.blocked }
+          : { text: `eta ${clockTime(eta)} · in ${age(left)}`, color: t.dim });
+      }
+    }
+    if (!bits.length) return null;
+    return h_flex().gap(8).text_size(10.5)
+      .children(bits.map((b) => div().text_color(b.color).child(b.text)));
+  }
+
+  card(t, task, colName, now, badge, machine) {
+    const subsDone = task.subs.filter((s) => s.done).length;
+    const tooltip = [task.notes.join("\n"), task.subs.length ? task.subs.map((s) => `${s.done ? "☑" : "☐"} ${s.text}`).join("\n") : ""]
+      .filter(Boolean).join("\n\n");
+    const chip = this.agentChip(t, task, machine);
+    const timing = this.timingLine(t, task, colName, now);
+    // Overdue but the agent is still alive: offer a nudge — hc sends the agent
+    // a short re-estimate request. The file stays the agent's to write.
+    let nudge = null;
+    const etaMs = parseTs(task.meta.eta);
+    if (colName !== "Done" && etaMs && etaMs < now && chip) {
+      const r = this.resolveAgent(task.meta.agent, machine);
+      if (r && r.kind !== "dead") {
+        const addr = r.kind === "agent" ? r.agent.address : r.term.address;
+        const nkey = `${addr}|${task.title}`;
+        const nudged = this.nudged?.[nkey] && now - this.nudged[nkey] < 15000;
+        nudge = div().flex_none().text_size(10).cursor_pointer()
+          .text_color(nudged ? t.done : t.blocked)
+          .hover((x) => x.text_color(t.foreground))
+          .tooltip(nudged ? "Nudged" : `Ask ${addr} to re-estimate (sends a message)`)
+          .on_click((_e, cx) => {
+            cx.stop_propagation();
+            if (nudged) return;
+            cx.spawn(async (cx) => {
+              await hc(["send", addr, `The task "${task.title}" you are tracking in .tasks.md is past its eta. Re-estimate it: update the eta: line in .tasks.md, or move the task if it is blocked or done.`]);
+              if (!this.nudged) this.nudged = {};
+              this.nudged[nkey] = Date.now();
+              cx.notify();
+            });
+          })
+          .child(nudged ? "nudged ✓" : "nudge ↻");
+      }
+    }
+    return v_flex().px(10).py(8).gap(5).rounded(8).flex_none()
+      .bg(t.canvas).border(1).border_color(t.border)
+      .when(Boolean(tooltip), (el) => el.tooltip(wrapTip(tooltip)))
+      .child(h_flex().gap(6).items_start()
+        .child(div().flex_1().min_w(0).font_medium().text_color(t.foreground).child(task.title))
+        .when(Boolean(badge), (el) => el.child(div().flex_none().text_size(9.5).text_color(t.dim)
+          .border(1).border_color(t.border).rounded(4).px(4).py(1).child(badge))))
+      .when(Boolean(timing), (el) => el.child(timing))
+      .child(h_flex().gap(8).items_center()
+        .when(Boolean(chip), (el) => el.child(chip))
+        .when(task.subs.length > 0, (el) => el.child(
+          div().flex_none().text_size(10.5).text_color(subsDone === task.subs.length ? t.done : t.dim)
+            .child(`☑ ${subsDone}/${task.subs.length}`)))
+        .when(Boolean(nudge), (el) => el.child(nudge)));
+  }
+
+  column(t, col, now) {
+    const color = t[COLORS[col.name]] ?? t.dim;
+    return v_flex().flex_1().max_w(420).min_w(0).min_h(0).gap(6)
+      .child(h_flex().px(4).h(24).gap(7).flex_none().items_center()
+        .child(div().size(8).rounded_full().bg(color))
+        .child(div().font_semibold().text_color(t.foreground).child(col.name))
+        .child(div().text_color(t.dim).text_size(11.5).child(String(col.tasks.length))))
+      .child(v_flex().flex_1().min_h(0).gap(6).px(2).overflow_y_scrollbar().mode("hover")
+        .children(col.tasks.map((item) => this.card(t, item.task, col.name, now, item.badge, item.machine)))
+        .when(col.tasks.length === 0, (el) => el.child(div().p(8).text_size(11.5).text_color(t.dim).child("—"))));
+  }
+
+  notice(t, title, body) {
+    return v_flex().flex_1().items_center().justify_center().gap(6).text_color(t.dim)
+      .child(div().text_size(14).font_medium().child(title))
+      .child(div().text_size(12).child(body));
+  }
+
+  // ---- Setup & install ----
+
+  async machineHome(machine) {
+    if (!this.homes) this.homes = new Map();
+    if (this.homes.has(machine)) return this.homes.get(machine);
+    let h = null;
+    if (!machine) h = home();
+    else {
+      try {
+        const r = await exec("sh", ["-c", "printf %s \"$HOME\""], { on: machine, timeout: 8000 });
+        h = r.code === 0 && r.stdout.trim() ? r.stdout.trim() : null;
+      } catch { h = null; }
+    }
+    if (h) this.homes.set(machine, h);
+    return h;
+  }
+
+  async writeRemote(machine, path, content, append) {
+    const payload = b64(content);
+    const cmd = append
+      ? `echo '${payload}' | base64 -d >> '${path}'`
+      : `echo '${payload}' | base64 -d > '${path}.tmp' && mv '${path}.tmp' '${path}'`;
+    const r = await exec("sh", ["-c", cmd], { on: machine, timeout: 15000 });
+    if (r.code !== 0) throw new Error(r.stderr?.trim() || `exit ${r.code}`);
+  }
+
+  async writeFile(machine, path, content, { append = false, create = false } = {}) {
+    if (!machine) {
+      if (append) {
+        const cur = await readTextFile(path);
+        await writeTextFile(path, (cur ?? "") + content, cur);
+      } else {
+        await writeTextFile(path, content, create ? null : await readTextFile(path));
+      }
+      return;
+    }
+    await this.writeRemote(machine, path, content, append);
+  }
+
+  // One-click setup for one untracked project: spec on its machine, the
+  // instruction line in its AGENTS.md (or CLAUDE.md), a skeleton .tasks.md,
+  // and a .git/info/exclude entry. Everything additive; nothing overwritten.
+  async install(info, cx) {
+    const pkey = `${info.machine}|${info.root}`;
+    this.installState[pkey] = "busy";
+    cx.notify();
+    const steps = [];
+    try {
+      const mhome = await this.machineHome(info.machine);
+      if (!mhome) throw new Error("cannot resolve home on that machine");
+      // 1. spec file on that machine
+      const specPath = `${mhome}/.config/herdr-app/tasks-md.md`;
+      const hasSpec = await readTextFile(specPath, { on: info.machine });
+      if (!hasSpec) {
+        const spec = this.specText ?? await readTextFile(`${appHome()}/mods/task-board/tasks-md.md`);
+        if (!spec) throw new Error("spec missing from mod folder");
+        this.specText = spec;
+        if (!info.machine) {
+          await exec("sh", ["-c", `mkdir -p '${mhome}/.config/herdr-app'`], { timeout: 8000 });
+          await writeTextFile(specPath, spec, null);
+        } else {
+          await exec("sh", ["-c", `mkdir -p '${mhome}/.config/herdr-app'`], { on: info.machine, timeout: 8000 });
+          await this.writeRemote(info.machine, specPath, spec, false);
+        }
+        steps.push("spec installed");
+      } else steps.push("spec present");
+      // 2. instruction coverage, global-first: pi and Claude Code/Devin read
+      // global config files that cover EVERY project on the machine — write
+      // there when those homes exist, touch the repo only as a fallback.
+      let covered = false;
+      const globals = [
+        { dir: `${mhome}/.pi`, path: `${mhome}/.pi/agent/AGENTS.md`, label: "pi global" },
+        { dir: `${mhome}/.claude`, path: `${mhome}/.claude/CLAUDE.md`, label: "claude global" },
+      ];
+      for (const g of globals) {
+        const probe = await exec("sh", ["-c", `test -d '${g.dir}' && echo y`], { on: info.machine, timeout: 8000 });
+        if (!probe.stdout.includes("y")) continue;
+        if (g.path.endsWith("AGENTS.md")) {
+          await exec("sh", ["-c", `mkdir -p '${mhome}/.pi/agent'`], { on: info.machine, timeout: 8000 });
+        }
+        const cur = await readTextFile(g.path, { on: info.machine });
+        if ((cur ?? "").includes("tasks-md.md")) { covered = true; steps.push(`${g.label} present`); continue; }
+        const sep = !cur ? "" : cur.endsWith("\n") ? "\n" : "\n\n";
+        const addition = sep + SNIPPET + "\n";
+        if (!info.machine) await writeTextFile(g.path, (cur ?? "") + addition, cur);
+        else await this.writeRemote(info.machine, g.path, addition, true);
+        covered = true;
+        steps.push(`instructions → ${g.label}`);
+      }
+      if (!covered) {
+        // No pi/claude home on this machine: the project file is the only
+        // mechanism every agent type reads.
+        const agentsPath = `${info.root}/AGENTS.md`;
+        const claudePath = `${info.root}/CLAUDE.md`;
+        let target = agentsPath;
+        let cur = await readTextFile(agentsPath, { on: info.machine });
+        if (cur == null) {
+          const claude = await readTextFile(claudePath, { on: info.machine });
+          if (claude != null) { target = claudePath; cur = claude; }
+        }
+        if ((cur ?? "").includes("tasks-md.md")) steps.push("instructions present");
+        else {
+          const sep = !cur ? "" : cur.endsWith("\n") ? "\n" : "\n\n";
+          const addition = sep + INSTRUCTION + "\n";
+          if (!info.machine) await writeTextFile(target, (cur ?? "") + addition, cur);
+          else await this.writeRemote(info.machine, target, addition, true);
+          steps.push(`instructions → project ${target.split("/").pop()}`);
+        }
+      }
+      // 3. skeleton .tasks.md
+      const tasksPath = `${info.root}/.tasks.md`;
+      const hasTasks = await readTextFile(tasksPath, { on: info.machine });
+      if (hasTasks == null) {
+        if (!info.machine) await writeTextFile(tasksPath, SKELETON, null);
+        else await this.writeRemote(info.machine, tasksPath, SKELETON, false);
+        steps.push(".tasks.md created");
+      } else steps.push(".tasks.md present");
+      // 4. git exclude (only inside a git repo; never dirties the tree)
+      await exec("sh", ["-c", `[ -e .git ] || exit 0; grep -qxF '.tasks.md' .git/info/exclude 2>/dev/null || echo '.tasks.md' >> .git/info/exclude`],
+        { cwd: info.root, on: info.machine, timeout: 8000 });
+      this.installState[pkey] = "done";
+      this.installDetail = { ...(this.installDetail ?? {}), [pkey]: steps.join(", ") };
+    } catch (e) {
+      this.installState[pkey] = `failed: ${e?.message ?? e}`;
+    }
+    // probe again right away so the project moves to the tracked list
+    this.probes?.delete(pkey);
+    await this.reload();
+    cx.notify();
+  }
+
+  // Reverse of install, two-click confirmed when the file holds real tasks:
+  // remove .tasks.md, the instruction line, and the git-exclude entry.
+  async uninstall(info, cx) {
+    const pkey = `${info.machine}|${info.root}`;
+    this.installState[pkey] = "busy";
+    cx.notify();
+    try {
+      const root = info.root;
+      // 1. remove .tasks.md
+      await exec("sh", ["-c", `rm -f '${root}/.tasks.md' '${root}/.tasks.md.tmp'`], { on: info.machine, timeout: 8000 });
+      // 2. remove the exact instruction line (and its leading blank line)
+      // from project files AND the global config files install may have written.
+      const mhome = await this.machineHome(info.machine);
+      const globalFiles = mhome ? [`${mhome}/.pi/agent/AGENTS.md`, `${mhome}/.claude/CLAUDE.md`] : [];
+      for (const fp of globalFiles) {
+        const cur = await readTextFile(fp, { on: info.machine });
+        if (cur == null || !cur.includes(SNIPPET)) continue;
+        const next = cur.split(SNIPPET).join("").replace(/\n{3,}/g, "\n\n");
+        if (!info.machine) await writeTextFile(fp, next, cur);
+        else await this.writeRemote(info.machine, fp, next, false);
+      }
+      for (const name of ["AGENTS.md", "CLAUDE.md"]) {
+        const fp = `${root}/${name}`;
+        const cur = await readTextFile(fp, { on: info.machine });
+        if (cur == null || !cur.includes(INSTRUCTION)) continue;
+        const lines = cur.split("\n");
+        const idx = lines.findIndex((l) => l.trim() === INSTRUCTION);
+        if (idx >= 0) {
+          lines.splice(idx, 1);
+          if (idx > 0 && lines[idx - 1] === "" && (lines[idx] === "" || idx >= lines.length - 1)) lines.splice(idx - 1, 1);
+        }
+        const next = lines.join("\n");
+        if (!info.machine) await writeTextFile(fp, next, cur);
+        else await this.writeRemote(info.machine, fp, next, false);
+      }
+      // 3. drop the git-exclude entry (portable: no sed -i differences)
+      await exec("sh", ["-c", `[ -f .git/info/exclude ] || exit 0; grep -vxF '.tasks.md' .git/info/exclude > .git/info/exclude.tmp 2>/dev/null; mv .git/info/exclude.tmp .git/info/exclude`],
+        { cwd: root, on: info.machine, timeout: 8000 });
+      this.installState[pkey] = "uninstalled";
+    } catch (e) {
+      this.installState[pkey] = `failed: ${e?.message ?? e}`;
+    }
+    this.probes?.delete(pkey);
+    await this.reload();
+    cx.notify();
+  }
+
+  copyButton(t, key, label) {
+    const copied = this.copiedKey === key;
+    return h_flex().h(20).px(7).rounded(5).flex_none().items_center().cursor_pointer()
+      .text_size(10.5).border(1).border_color(t.border)
+      .text_color(copied ? t.done : t.muted)
+      .hover((x) => x.bg(t.hover))
+      .on_click((e, cx) => {
+        cx.stop_propagation();
+        cx.write_to_clipboard(key);
+        this.copiedKey = key;
+        cx.notify();
+      })
+      .child(copied ? "copied ✓" : label);
+  }
+
+  snippetBlock(t, text, copyKey, maxH) {
+    return v_flex().gap(4).flex_none()
+      .child(h_flex().items_center().gap(6)
+        .child(this.copyButton(t, copyKey, "copy"))
+        .child(div().text_size(10.5).text_color(t.dim).child(`${text.length} chars — paste anywhere`)))
+      .child(div().flex_none().max_h(maxH).overflow_y_scrollbar().mode("hover").rounded(6).bg(t.canvas)
+        .border(1).border_color(t.border).p(8).text_size(11).text_color(t.muted)
+        .child(text.length > 1200 ? text.slice(0, 1200) + "\n…" : text));
+  }
+
+  helpBody(t) {
+    const untracked = this.snap.untracked ?? [];
+    return v_flex().flex_1().min_h(0).gap(10).px(2).overflow_y_scrollbar().mode("hover")
+      .child(v_flex().gap(4).flex_none()
+        .child(div().font_semibold().text_color(t.foreground).child("Fastest: paste a prompt"))
+        .child(div().text_size(11.5).text_color(t.dim).child("Copy this into any agent working in a project — it starts tracking immediately, no setup."))
+        .child(this.snippetBlock(t, QUICK_PROMPT, QUICK_PROMPT, 170)))
+      .child(v_flex().gap(4).flex_none()
+        .child(div().font_semibold().text_color(t.foreground).child("Tracked projects"))
+        .children((this.snap.projects ?? []).map((info) => this.trackedRow(t, info))))
+      .child(v_flex().gap(4).flex_none()
+        .child(div().font_semibold().text_color(t.foreground).child("One-click per project"))
+        .child(div().text_size(11.5).text_color(t.dim).child(untracked.length
+          ? "Install writes the spec onto the project's machine (if missing), adds the tracking instruction to the machine's GLOBAL agent configs (~/.pi/agent/AGENTS.md, ~/.claude/CLAUDE.md — covering every project at once; the repo's own AGENTS.md only when neither exists), creates a skeleton .tasks.md and git-excludes it — nothing existing is overwritten:"
+          : "Every visible project is already tracked. New projects show up here with an Install button."))
+        .children(untracked.map((info) => this.untrackedRow(t, info))))
+      .child(v_flex().gap(4).flex_none()
+        .child(div().font_semibold().text_color(t.foreground).child("Global setup — every session, every project"))
+        .child(div().text_size(11.5).text_color(t.dim)
+          .child("pi: append the snippet to ~/.pi/agent/AGENTS.md · Claude Code & Devin: append to ~/.claude/CLAUDE.md — on each machine your agents run on."))
+        .child(this.snippetBlock(t, SNIPPET, SNIPPET, 110))
+        .child(div().text_size(11.5).text_color(t.dim)
+          .child("The spec file itself goes to ~/.config/herdr-app/tasks-md.md on each machine (Install already does this per project):"))
+        .child(this.snippetBlock(t, SPEC_INSTALL_CMD, SPEC_INSTALL_CMD, 40)))
+      .child(v_flex().gap(4).flex_none().pb(8)
+        .child(div().font_semibold().text_color(t.foreground).child("Per project, manually"))
+        .child(div().text_size(11.5).text_color(t.dim)
+          .child("Paste the same snippet into the project's AGENTS.md or CLAUDE.md. pi and Claude Code also read parent directories — one copy at your workspace root covers every project below it.")));
+  }
+
+  trackedRow(t, info) {
+    const pkey = `${info.machine}|${info.root}`;
+    const state = this.installState[pkey];
+    const taskCount = info.columns.reduce((m, c) => m + c.tasks.length, 0);
+    const armed = state === "arm-uninstall";
+    return h_flex().gap(6).items_center().flex_none()
+      .child(div().text_size(11.5).text_color(t.foreground).child(info.name))
+      .when(Boolean(info.machine), (el) => el.child(div().text_size(9.5).text_color(t.dim).child(info.machine)))
+      .child(div().text_size(10.5).text_color(t.dim).child(`${taskCount} task${taskCount === 1 ? "" : "s"}`))
+      .when(state === "uninstalled", (el) => el.child(div().text_size(10.5).text_color(t.done).child("✓ uninstalled")))
+      .when(state === "busy", (el) => el.child(div().text_size(10.5).text_color(t.dim).child("working…")))
+      .when(Boolean(state) && state !== "uninstalled" && state !== "busy" && !armed, (el) => el.child(
+        div().text_size(10.5).text_color(t.blocked).child(String(state))))
+      .when(!state || armed, (el) => el.child(
+        h_flex().h(20).px(7).rounded(5).flex_none().items_center().cursor_pointer()
+          .text_size(10.5).border(1).border_color(armed ? t.blocked : t.border).text_color(armed ? t.blocked : t.muted)
+          .hover((x) => x.bg(t.hover))
+          .tooltip(armed ? "Click again to confirm" : "Remove .tasks.md, the instruction line and the git-exclude entry")
+          .on_click((e, cx) => {
+            cx.stop_propagation();
+            if (!armed && taskCount > 0) {
+              this.installState[pkey] = "arm-uninstall";
+              cx.notify();
+              return;
+            }
+            cx.spawn(async (cx) => { await this.uninstall(info, cx); });
+          })
+          .child(armed ? `remove ${taskCount} task${taskCount === 1 ? "" : "s"} + file — confirm?` : "× uninstall")));
+  }
+
+  untrackedRow(t, info) {
+    const pkey = `${info.machine}|${info.root}`;
+    const state = this.installState[pkey];
+    const detail = this.installDetail?.[pkey];
+    return h_flex().gap(6).items_center().flex_none()
+      .child(div().text_size(11.5).text_color(t.muted).child(info.name))
+      .when(Boolean(info.machine), (el) => el.child(div().text_size(9.5).text_color(t.dim).child(info.machine)))
+      .when(!state, (el) => el.child(
+        h_flex().h(20).px(7).rounded(5).flex_none().items_center().cursor_pointer()
+          .text_size(10.5).border(1).border_color(t.border).text_color(t.accent)
+          .hover((x) => x.bg(t.hover))
+          .tooltip(`Install into ${info.root}`)
+          .on_click((e, cx) => {
+            cx.stop_propagation();
+            cx.spawn(async (cx) => { await this.install(info, cx); });
+          })
+          .child("＋ install")))
+      .when(state === "busy", (el) => el.child(div().text_size(10.5).text_color(t.dim).child("installing…")))
+      .when(state === "done", (el) => el.child(div().text_size(10.5).text_color(t.done).child(`✓ ${detail ?? "installed"}`)))
+      .when(Boolean(state) && state !== "busy" && state !== "done", (el) => el.child(
+        div().text_size(10.5).text_color(t.blocked).child(String(state))));
+  }
+
+  render(cx) {
+    const t = theme();
+    const now = Date.now();
+    const snap = this.snap;
+    const projects = snap.projects ?? [];
+    const untracked = snap.untracked ?? [];
+
+    let filter = localStorage.getItem("taskboard.filter") ?? "all";
+    if (filter !== "all" && !projects.some((x) => `${x.machine}|${x.root}` === filter)) filter = "all";
+    const pickFilter = (key, cx) => {
+      localStorage.setItem("taskboard.filter", key);
+      cx.notify();
+    };
+
+    const count = projects.reduce((n, x) => n + x.columns.reduce((m, c) => m + c.tasks.length, 0), 0);
+    const header = h_flex().px(4).h(28).flex_none().items_center().gap(8)
+      .child(div().text_size(15).font_semibold().text_color(t.foreground).child("Task board"))
+      .child(div().text_size(11.5).text_color(t.dim).truncate()
+        .child((projects.length ? `${projects.length} project${projects.length === 1 ? "" : "s"} · ${count} task${count === 1 ? "" : "s"}` : "watching all spaces")))
+      .child(div().flex_1())
+      .child(h_flex().id("help-toggle").h(22).px(8).rounded(6).flex_none().items_center().cursor_pointer()
+        .text_size(11).text_color(this.showHelp ? t.foreground : t.muted)
+        .when(this.showHelp, (el) => el.bg(t.selected))
+        .hover((x) => x.bg(t.hover))
+        .tooltip("How projects get on this board")
+        .on_click((_e, cx) => { this.showHelp = !this.showHelp; cx.notify(); })
+        .child("? setup"));
+
+    const chipRow = h_flex().px(4).min_h(26).flex_none().items_center().gap(6).overflow_x_scroll()
+      .child(h_flex().id("filter-all").h(22).px(8).rounded(6).flex_none().items_center().cursor_pointer()
+        .text_size(11).when(filter === "all", (el) => el.bg(t.selected).text_color(t.foreground)).text_color(filter === "all" ? t.foreground : t.muted)
+        .hover((x) => x.bg(t.hover)).on_click((e, cx) => pickFilter("all", cx))
+        .child("All"))
+      .children((() => {
+        // Chips grouped by space: spaces are the natural project groups, and
+        // each space belongs to one machine — so the machine label moves onto
+        // the group label instead of repeating on every chip.
+        const groups = [];
+        for (const x of [...projects].sort((a, b) => (a.spaceName ?? "").toLowerCase().localeCompare((b.spaceName ?? "").toLowerCase()) || a.name.localeCompare(b.name))) {
+          const gk = `${x.machine}|${x.spaceName ?? ""}`;
+          let g = groups.find((g) => g.key === gk);
+          if (!g) { g = { key: gk, space: x.spaceName ?? "", machine: x.machine, items: [] }; groups.push(g); }
+          g.items.push(x);
+        }
+        const chip = (x) => {
+          const key = `${x.machine}|${x.root}`;
+          const on = filter === key;
+          return h_flex().id(`filter-${x.name}`).h(22).px(7).rounded(6).flex_none().items_center().cursor_pointer()
+            .text_size(11).when(on, (el) => el.bg(t.selected)).text_color(on ? t.foreground : t.muted)
+            .hover((y) => y.bg(t.hover)).tooltip(x.root).on_click((e, cx) => pickFilter(key, cx))
+            .child(x.name);
+        };
+        const out = [];
+        for (const g of groups) {
+          if (g.space) out.push(div().flex_none().text_size(9.5).text_color(t.dim)
+            .child(`${g.space}${g.machine ? ` ${g.machine}` : ""}`));
+          for (const x of g.items) out.push(chip(x));
+        }
+        return out;
+      })());
+
+    // Untracked projects, each with a one-click install. Hidden when the help
+    // view is open (it lists them itself).
+    const untrackedRowEl = !this.showHelp && untracked.length > 0
+      ? h_flex().px(4).min_h(24).flex_none().items_center().gap(6).overflow_x_scroll()
+          .child(div().text_size(10.5).text_color(t.dim).flex_none().child("not tracked:"))
+          .children(untracked.map((info) => this.untrackedRow(t, info)))
+      : null;
+
+    let body;
+    if (this.showHelp) body = this.helpBody(t);
+    else if (snap.phase === "loading") body = this.notice(t, "Loading…", "");
+    else if (!projects.length) body = untracked.length
+      ? this.helpBody(t)
+      : this.notice(t, "No projects found", `Scanned ${snap.scanned ?? 0} spaces. Open a terminal in a project, then use ? setup`);
+    else {
+      const visible = filter === "all" ? projects : projects.filter((x) => `${x.machine}|${x.root}` === filter);
+      const multi = visible.length > 1;
+      const byCol = new Map();
+      for (const x of visible) {
+        for (const col of x.columns) {
+          if (!byCol.has(col.name)) byCol.set(col.name, { name: col.name, tasks: [] });
+          const bucket = byCol.get(col.name);
+          for (const task of col.tasks) bucket.tasks.push({ task, badge: multi ? x.name : null, machine: x.machine });
+        }
+      }
+      const known = ORDER.filter((name) => byCol.has(name));
+      const extra = [...byCol.keys()].filter((name) => !ORDER.includes(name));
+      const columns = [...known, ...extra].map((name) => byCol.get(name));
+      body = columns.length === 0
+        ? this.notice(t, "No tasks yet", "The file exists but has no ## sections with tasks.")
+        : h_flex().flex_1().min_h(0).items_stretch().gap(8)
+            .children(columns.map((col) => this.column(t, col, now)));
+    }
+
+    return div().size_full().bg(t.background).text_size(13).p(10)
+      .child(v_flex().size_full().min_h(0).gap(8).child(header).child(chipRow)
+        .when(Boolean(untrackedRowEl), (el) => el.child(untrackedRowEl))
+        .child(body));
+  }
+}
