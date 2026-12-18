@@ -158,6 +158,12 @@ function b64(s) {
 export default class TaskBoard extends View {
   init(_props, cx) {
     this.snap = { phase: "loading" };
+    if (_props?.setup) {
+      this.snap = { projects: _props.setup.projects ?? [], untracked: _props.setup.untracked ?? [] };
+      this.installState = {};
+      this.copiedAt = {};
+      return;
+    }
     if (_props?.history) {
       this.undone = {};
       return;
@@ -171,7 +177,6 @@ export default class TaskBoard extends View {
       if (this.startMode) this.startInput.set_value(this.buildStartPrompt(_props.detail, this.startMode));
       return;
     }
-    this.showHelp = false;
     this.installState = {}; // pkey -> "busy" | "done" | error message
     this.copiedAt = {};
     this.searchInput = InputState.new({ placeholder: "search tasks…" });
@@ -1092,6 +1097,30 @@ export default class TaskBoard extends View {
         .child(text.length > 1200 ? text.slice(0, 1200) + "\n…" : text));
   }
 
+  openSetup(projects, untracked) {
+    openOverlay({
+      mod: "task-board",
+      kind: "dialog",
+      width: 780,
+      height: 0.78,
+      props: { setup: { projects, untracked } },
+    });
+  }
+
+  setupView(t) {
+    const close = (e, cx) => { cx.stop_propagation(); closeOverlay(props().overlay); };
+    return div().size_full().bg(t.background).p(16)
+      .child(v_flex().size_full().min_h(0).gap(10)
+        .child(h_flex().flex_none().items_center().gap(8)
+          .child(div().text_size(15).font_semibold().text_color(t.foreground).child("Setup — getting projects onto this board"))
+          .child(div().flex_1())
+          .child(h_flex().id("setup-close").h(24).px(9).rounded(6).flex_none().items_center().cursor_pointer()
+            .text_size(12).text_color(t.muted).hover((x) => x.bg(t.hover))
+            .tooltip("Close (Esc)")
+            .on_click(close).child("✕")))
+        .child(this.helpBody(t)));
+  }
+
   helpBody(t) {
     const untracked = this.snap.untracked ?? [];
     return v_flex().flex_1().min_h(0).gap(10).px(2).overflow_y_scrollbar().mode("hover")
@@ -1181,6 +1210,7 @@ export default class TaskBoard extends View {
     if (d) return this.detailView(t, d);
     const h = props()?.history;
     if (h) return this.historyView(t, h);
+    if (props()?.setup) return this.setupView(t);
     const now = Date.now();
     const snap = this.snap;
     const projects = snap.projects ?? [];
@@ -1217,11 +1247,10 @@ export default class TaskBoard extends View {
         .on_click((_e, cx) => { cx.stop_propagation(); this.openHistory(this.recentMoves(projects)); })
         .child("↺ history"))
       .child(h_flex().id("help-toggle").h(22).px(8).rounded(6).flex_none().items_center().cursor_pointer()
-        .text_size(11).text_color(this.showHelp ? t.foreground : t.muted)
-        .when(this.showHelp, (el) => el.bg(t.selected))
+        .text_size(11).text_color(t.muted)
         .hover((x) => x.bg(t.hover))
         .tooltip("How projects get on this board")
-        .on_click((_e, cx) => { this.showHelp = !this.showHelp; cx.notify(); })
+        .on_click((_e, cx) => { cx.stop_propagation(); this.openSetup(projects, untracked); })
         .child("? setup"));
 
     const chipRow = h_flex().px(4).min_h(26).flex_none().items_center().gap(6).overflow_x_scroll()
@@ -1257,20 +1286,17 @@ export default class TaskBoard extends View {
         return out;
       })());
 
-    // Untracked projects, each with a one-click install. Hidden when the help
-    // view is open (it lists them itself).
-    const untrackedRowEl = !this.showHelp && untracked.length > 0
+    // Untracked projects, each with a one-click install.
+    const untrackedRowEl = untracked.length > 0
       ? h_flex().px(4).min_h(24).flex_none().items_center().gap(6).overflow_x_scroll()
           .child(div().text_size(10.5).text_color(t.dim).flex_none().child("not tracked:"))
           .children(untracked.map((info) => this.untrackedRow(t, info)))
       : null;
 
     let body;
-    if (this.showHelp) body = this.helpBody(t);
-    else if (snap.phase === "loading") body = this.notice(t, "Loading…", "");
-    else if (!projects.length) body = untracked.length
-      ? this.helpBody(t)
-      : this.notice(t, "No projects found", `Scanned ${snap.scanned ?? 0} spaces. Open a terminal in a project, then use ? setup`);
+    if (snap.phase === "loading") body = this.notice(t, "Loading…", "");
+    else if (!projects.length) body = this.notice(t, "No projects found",
+      `Scanned ${snap.scanned ?? 0} spaces. Open a terminal in a project, then click ? setup — one click installs it`);
     else {
       const visible = filter === "all" ? projects : projects.filter((x) => `${x.machine}|${x.root}` === filter);
       const multi = visible.length > 1;
