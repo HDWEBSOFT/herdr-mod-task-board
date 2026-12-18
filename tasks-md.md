@@ -55,9 +55,11 @@ Rules:
 
 ## Workflow
 
-- **Starting work**: this is your FIRST action when the user asks for
-  substantive work of any kind — code, research, debugging, ops, writing —
-  before doing the work itself. Move the task under `## Doing`,
+- **Starting work**: every work request touches a task — judge the work,
+  not the prompt; a one-line request can be long work. Before anything else:
+  if the request continues earlier work, update the task it belongs to (it
+  stays in `## Doing`; adopt it if a dead session left it). Otherwise move a
+  task under `## Doing`,
   creating it if needed; if the request matches a task already in Backlog,
   Next or Blocked, move THAT task rather than creating a duplicate; if it sits
   in Doing from a session that is gone, adopt it. Either way set `started:` to
@@ -84,5 +86,7 @@ Rules:
   board. They are context, often instructions — read them, preserve them
   verbatim, and treat "moved … by user" lines as the owner correcting state,
   never as your own mistake to fix.
+- When in doubt, track: a small extra task costs nothing, invisible work
+  costs the user their board. Only pure conversation leaves the file untouched.
 - If `.tasks.md` does not exist and the user asks you to track work, create it
   with the `# Tasks` heading and the empty columns you need.
