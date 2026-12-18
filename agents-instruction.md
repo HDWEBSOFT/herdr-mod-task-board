@@ -1,11 +1,14 @@
 # Tasks tracking
 
-Track substantive work in `.tasks.md` at the project root, per the spec at
-`~/.config/herdr-app/tasks-md.md` — read that spec before creating or editing
-the file, and keep the file current as you start, re-estimate, block and finish
-tasks.
+Track substantive multi-step work in `.tasks.md` at the project root — spec:
+`~/.config/herdr-app/tasks-md.md` (read it before writing the file).
 
-Only track real tasks: multi-step work the user asked for. Do NOT create
-`.tasks.md` for quick questions, one-off lookups, or trivial edits, and never
-create it outside a project (home folder, /tmp, or a directory that is not the
-user's project).
+Before writing any code, move the matching task to `## Doing` — create it if
+needed — with `started:` now and `agent:` your terminal id ($HC_TERMINAL_ID).
+If the request matches a task in Backlog/Next/Blocked, move THAT one — no
+duplicates. If it sits in Doing from a dead session, adopt it: set `agent:` to
+yours. Then keep it current: tick subtasks, re-estimate, move to Blocked/Done —
+the user follows your work on a live board.
+
+Never create `.tasks.md` for quick questions or trivial edits, nor outside a
+project directory.
