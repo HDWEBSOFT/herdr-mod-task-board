@@ -5,7 +5,8 @@ import { agents, terminals, panes, spaces, run, theme, checking, window, readTex
 // TaskBoard: renders every project's `.tasks.md` as an aggregated kanban.
 // Format spec: tasks-md.md in this mod folder (installed to
 // ~/.config/herdr-app/tasks-md.md on each machine for agents to read).
-// Task data is read-only; the only writes are explicit Install clicks.
+// The file is shared state: agents write it as they work, and the board is
+// the human's write path — manual moves, notes and setup clicks, all audited.
 
 const ORDER = ["Backlog", "Next", "Doing", "Blocked", "Done"];
 const COLORS = { Backlog: "dim", Next: "idle", Doing: "working", Blocked: "blocked", Done: "done" };
@@ -157,6 +158,10 @@ function b64(s) {
 export default class TaskBoard extends View {
   init(_props, cx) {
     this.snap = { phase: "loading" };
+    if (_props?.history) {
+      this.undone = {};
+      return;
+    }
     if (_props?.detail) {
       this.copiedAt = {};
       this.startMode = _props.detail.startMode ?? null;
@@ -618,6 +623,77 @@ export default class TaskBoard extends View {
         cx.notify();
       })
       .child(copied ? "copied ✓" : "copy");
+  }
+
+  // Every manual move writes an audit line into the task's own notes —
+  // those lines are the durable history, and this view is just their aggregate.
+  recentMoves(projects) {
+    const re = /^[-*] (\d{4}-\d{2}-\d{2} \d{2}:\d{2}) — moved (\S+) → (\S+) by user\s*$/;
+    const out = [];
+    for (const x of projects ?? []) {
+      for (const col of x.columns ?? []) {
+        for (const task of col.tasks ?? []) {
+          for (const line of task.rawLines ?? []) {
+            const m = line.trim().match(re);
+            if (m) out.push({ ts: m[1], title: task.title, machine: x.machine, root: x.root, from: m[2], to: m[3], col: col.name, badge: x.name });
+          }
+        }
+      }
+    }
+    return out.sort((a, b) => b.ts.localeCompare(a.ts)).slice(0, 30);
+  }
+
+  openHistory(entries) {
+    openOverlay({
+      mod: "task-board",
+      kind: "dialog",
+      width: 500,
+      height: 0.6,
+      props: { history: { entries } },
+    });
+  }
+
+  historyView(t, h) {
+    const close = (e, cx) => { cx.stop_propagation(); closeOverlay(props().overlay); };
+    const rows = (h.entries ?? []).map((en, i) => {
+      const key = `${en.ts}|${en.title}|${i}`;
+      const did = this.undone?.[key];
+      return h_flex().flex_none().items_center().gap(8).px(2).py(4)
+        .child(div().flex_none().w(105).text_size(10.5).text_color(t.dim).child(en.ts.slice(5)))
+        .child(v_flex().flex_1().min_w(0).gap(1)
+          .child(div().text_size(12).text_color(t.foreground).truncate().child(en.title))
+          .child(div().text_size(10.5).text_color(t.dim).child(`${en.from} → ${en.to} · ${en.badge} · ${en.machine}`)))
+        .child(h_flex().id(`undo-${i}`).h(20).px(7).rounded(5).flex_none().items_center().cursor_pointer()
+          .text_size(10.5).text_color(did ? t.done : t.muted)
+          .border(1).border_color(t.border)
+          .when(Boolean(did), (el) => el.border_color(t.done))
+          .hover((x) => x.bg(t.hover))
+          .tooltip(did ? "Undone" : `Move back to ${en.from}`)
+          .on_click((_e, cx) => {
+            cx.stop_propagation();
+            if (this.undone?.[key]) return;
+            cx.spawn(async (cx) => {
+              const r = await this.moveTask({ title: en.title, machine: en.machine, root: en.root, col: en.to }, en.from);
+              if (r.ok) { this.undone[key] = true; cx.notify(); }
+            });
+          })
+          .child(did ? "undone ✓" : "↩ undo"));
+    });
+    return div().size_full().bg(t.background).p(14)
+      .child(v_flex().size_full().min_h(0).gap(8)
+        .child(h_flex().flex_none().items_center().gap(8)
+          .child(div().text_size(14).font_semibold().text_color(t.foreground).child("Recent moves"))
+          .child(div().flex_1())
+          .child(h_flex().id("history-close").h(22).px(8).rounded(6).flex_none().items_center().cursor_pointer()
+            .text_size(11).text_color(t.muted).hover((x) => x.bg(t.hover))
+            .on_click(close).child("✕")))
+        .child(div().flex_1().min_h(0).overflow_y_scroll()
+          .child(v_flex().gap(2)
+            .when(rows.length === 0, (el) => el.child(div().text_size(12).text_color(t.dim).p(8)
+              .child("No manual moves recorded yet — audit lines appear here as you move tasks.")))
+            .children(rows)))
+        .child(div().flex_none().text_size(10).text_color(t.dim)
+          .child("moves are recorded in each task's own notes — undo writes a reverse move, keeping the trail honest")));
   }
 
   // Click a card: centered dialog with every part of the task and a copy
@@ -1103,6 +1179,8 @@ export default class TaskBoard extends View {
     const t = theme();
     const d = props()?.detail;
     if (d) return this.detailView(t, d);
+    const h = props()?.history;
+    if (h) return this.historyView(t, h);
     const now = Date.now();
     const snap = this.snap;
     const projects = snap.projects ?? [];
@@ -1132,6 +1210,12 @@ export default class TaskBoard extends View {
         .tooltip("Clear search")
         .on_click((_e, cx) => { this.searchInput?.set_value(""); cx.notify(); })
         .child("×")))
+      .child(h_flex().id("history-toggle").h(22).px(8).rounded(6).flex_none().items_center().cursor_pointer()
+        .text_size(11).text_color(t.muted)
+        .hover((x) => x.bg(t.hover))
+        .tooltip("Recent manual moves — with undo")
+        .on_click((_e, cx) => { cx.stop_propagation(); this.openHistory(this.recentMoves(projects)); })
+        .child("↺ history"))
       .child(h_flex().id("help-toggle").h(22).px(8).rounded(6).flex_none().items_center().cursor_pointer()
         .text_size(11).text_color(this.showHelp ? t.foreground : t.muted)
         .when(this.showHelp, (el) => el.bg(t.selected))
