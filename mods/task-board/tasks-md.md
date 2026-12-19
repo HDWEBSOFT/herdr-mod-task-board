@@ -55,8 +55,11 @@ Rules:
 
 ## Workflow
 
-- **Starting work**: this is your FIRST step when the user asks for
-  substantive work — before writing any code. Move the task under `## Doing`,
+- **Starting work**: every work request touches a task — judge the work,
+  not the prompt; a one-line request can be long work. Before anything else:
+  if the request continues earlier work, update the task it belongs to (it
+  stays in `## Doing`; adopt it if a dead session left it). Otherwise move a
+  task under `## Doing`,
   creating it if needed; if the request matches a task already in Backlog,
   Next or Blocked, move THAT task rather than creating a duplicate; if it sits
   in Doing from a session that is gone, adopt it. Either way set `started:` to
@@ -66,7 +69,9 @@ Rules:
   whenever the estimate changes.
 - **Blocked**: move the task to `## Blocked` and say why in the notes.
   Move it back to `## Doing` (and refresh `started:`) when unblocked.
-- **Done**: move the task to `## Done` and set `done:` to now. Do not remove
+- **Done**: move the task to `## Done` and set `done:` to now — BEFORE you
+  report completion, never after: the report is invisible on the user's board
+  if the file doesn't say it. Do not remove
   finished tasks — the board reads Done as history. Do not edit or delete other
   agents' tasks except when they are clearly abandoned.
 - **Cancelled**: work abandoned before completion belongs in `## Cancelled`
@@ -83,5 +88,7 @@ Rules:
   board. They are context, often instructions — read them, preserve them
   verbatim, and treat "moved … by user" lines as the owner correcting state,
   never as your own mistake to fix.
+- When in doubt, track: a small extra task costs nothing, invisible work
+  costs the user their board. Only pure conversation leaves the file untouched.
 - If `.tasks.md` does not exist and the user asks you to track work, create it
   with the `# Tasks` heading and the empty columns you need.
