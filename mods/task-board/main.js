@@ -304,13 +304,62 @@ export default class TaskBoard extends View {
     return { kind: "dead", ref: want };
   }
 
-  agentChip(t, task, machine) {
+  // When the recorded agent is gone, the useful pointer is whoever is alive in
+  // the same project now — usually the successor session the user opened next.
+  // Agents first (real sessions), plain terminals as a weaker fallback; most
+  // recently active wins. Honesty stays in the chip label: this is a pointer,
+  // not a claim that the live agent owns the task.
+  closestLive(machine, root) {
+    if (!root) return null;
+    const spaceMachine = new Map(spaces().map((sp) => [sp.id, sp.machine ?? null]));
+    const paneCwd = new Map(panes().map((pn) => [pn.pane, pn.cwd]));
+    const inProject = (cwd) => cwd && (cwd === root || cwd.startsWith(root + "/"));
+    const cands = [];
+    for (const a of agents()) {
+      if ((spaceMachine.get(a.space) ?? null) !== (machine ?? null)) continue;
+      if (!inProject(paneCwd.get(a.pane))) continue;
+      cands.push({ kind: "agent", agent: a, recency: a.since ?? 0 });
+    }
+    if (!cands.length) {
+      for (const pn of panes()) {
+        if (!pn.terminal || !inProject(pn.cwd)) continue;
+        const k = terminals().find((x) => x.address === pn.terminal && x.state === "live");
+        if (!k) continue;
+        const km = spaceMachine.get(pn.space ?? "") ?? null;
+        // panes of this machine only — match loosely when space mapping is unknown
+        if (km !== (machine ?? null) && km != null) continue;
+        cands.push({ kind: "terminal", term: k, recency: 0 });
+      }
+    }
+    if (!cands.length) return null;
+    cands.sort((a, b) => b.recency - a.recency);
+    return cands[0];
+  }
+
+  agentChip(t, task, machine, root) {
     const r = this.resolveAgent(task.meta.agent, machine);
     if (!r) return null;
     if (r.kind === "dead") {
-      return h_flex().flex_1().min_w(0).gap(5).items_center().text_size(10.5).text_color(t.dim)
+      const near = this.closestLive(machine, root);
+      if (!near) {
+        return h_flex().flex_1().min_w(0).gap(5).items_center().text_size(10.5).text_color(t.dim)
+          .child(div().flex_none().size(6).rounded_full().bg(t.dim))
+          .child(div().truncate().child(`${r.ref} · ended`));
+      }
+      const addr = near.kind === "agent" ? near.agent.address : near.term.address;
+      const short = addr.split("/").pop();
+      const what = near.kind === "agent"
+        ? (near.agent.pane_name || near.agent.title || near.agent.program?.name || short)
+        : (near.term.name || short);
+      return h_flex().flex_1().min_w(0).gap(5).items_center().text_size(10.5).text_color(t.dim).cursor_pointer()
+        .hover((x) => x.text_color(t.foreground))
+        .tooltip(`${r.ref} ended — nearest live ${near.kind} in this project: ${what}. Click to focus.`)
+        .on_click((_e, cx) => {
+          cx.stop_propagation();
+          run(near.kind === "agent" ? "agent.focus" : "terminal.peek", { terminal: addr });
+        })
         .child(div().flex_none().size(6).rounded_full().bg(t.dim))
-        .child(div().truncate().child(`${r.ref} · ended`));
+        .child(div().truncate().child(`${r.ref} · ended → ${short}`));
     }
     if (r.kind === "agent") {
       const a = r.agent;
@@ -358,7 +407,7 @@ export default class TaskBoard extends View {
     const subsDone = task.subs.filter((s) => s.done).length;
     const tooltip = [task.notes.join("\n"), task.subs.length ? task.subs.map((s) => `${s.done ? "☑" : "☐"} ${s.text}`).join("\n") : ""]
       .filter(Boolean).join("\n\n");
-    const chip = this.agentChip(t, task, machine);
+    const chip = this.agentChip(t, task, machine, root);
     const timing = this.timingLine(t, task, colName, now);
     // Overdue but the agent is still alive: offer a nudge — hc sends the agent
     // a short re-estimate request. The file stays the agent's to write.
@@ -1041,7 +1090,7 @@ export default class TaskBoard extends View {
     if (this.startMode) return this.startView(t, d);
     const close = (e, cx) => { cx.stop_propagation(); closeOverlay(props().overlay); };
     const fakeTask = { title: d.title, meta: d.meta ?? {}, notes: d.notes ?? [], subs: d.subs ?? [] };
-    const chip = this.agentChip(t, fakeTask, d.machine);
+    const chip = this.agentChip(t, fakeTask, d.machine, d.root);
     const timing = this.timingLine(t, fakeTask, d.col, Date.now());
     const colColor = t[{ Backlog: "dim", Next: "idle", Doing: "working", Blocked: "blocked", Done: "done" }[d.col] ?? "dim"] ?? t.dim;
 
