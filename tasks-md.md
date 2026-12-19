@@ -62,8 +62,9 @@ Rules:
   task under `## Doing`,
   creating it if needed; if the request matches a task already in Backlog,
   Next or Blocked, move THAT task rather than creating a duplicate; if it sits
-  in Doing from a session that is gone, adopt it. Either way set `started:` to
-  now and `agent:` to your own terminal id — it is in the `HC_TERMINAL_ID`
+  in Doing from a session that is gone, adopt it — and leave a note line
+  `- <now> — adopted (was <previous agent id>)` so the task's lineage survives.
+  Either way set `started:` to now and `agent:` to your own terminal id — it is in the `HC_TERMINAL_ID`
   environment variable (e.g. `agent: macmini/t7`, or a bare `t7` on a
   local-only machine). Set `eta:` when you have an estimate; update it
   whenever the estimate changes.

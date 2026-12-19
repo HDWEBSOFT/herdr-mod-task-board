@@ -25,7 +25,7 @@ EVERY work request touches a task — judge the work, not the prompt. FIRST acti
 continuing earlier work → update the task it belongs to; otherwise move the
 matching task to Doing — create it if missing — with started+agent; a request
 matching a task in Backlog/Next/Blocked moves THAT one, no duplicates; adopt
-Doing tasks whose agent is gone. Blocked: move to Blocked, say why in notes.
+Doing tasks whose agent is gone — note \`- ts — adopted (was <id>)\`, lineage matters. Blocked: move to Blocked, say why in notes.
 Done: move BEFORE reporting completion — never after; never delete finished
 tasks. Cancelled: abandoned work, say why in notes. Rewrite atomically
 (.tasks.md.tmp then rename), preserve every task you didn't touch verbatim; if
@@ -34,7 +34,7 @@ the file untouched; when in doubt, track. Write titles and notes in the
 language the user speaks with you. Full spec: ${SPEC_URL}`;
 
 // Canonical instruction line for global configs and project AGENTS.md files.
-const INSTRUCTION = "Track work in `.tasks.md` per ~/.config/herdr-app/tasks-md.md (read the spec first). Every work request touches a task — judge the work, not the prompt: before anything else, create the task under Doing with started:/agent: your terminal id, or if it continues earlier work, update the task it belongs to (adopting it if a previous session left it). Finish file-first: move to Done BEFORE reporting completion. Only pure chat leaves the file untouched; when in doubt, track.";
+const INSTRUCTION = "Track work in `.tasks.md` per ~/.config/herdr-app/tasks-md.md (read the spec first). Every work request touches a task — judge the work, not the prompt: before anything else, create the task under Doing with started:/agent: your terminal id, or if it continues earlier work, update the task it belongs to (adopting it if a previous session left it — note `adopted (was <id>)`). Finish file-first: move to Done BEFORE reporting completion. Only pure chat leaves the file untouched; when in doubt, track.";
 
 const SNIPPET = `# Tasks tracking
 
@@ -45,7 +45,8 @@ work, not the prompt: a one-line request can be long work.
 Before anything else: if the request continues earlier work — a deploy after a
 merge, a follow-up fix — touch the task it belongs to: keep it in \`## Doing\`,
 update its notes/subtasks, and if a dead session left it there, adopt it with
-your own \`agent:\` id. Otherwise create the task under \`## Doing\` with
+your own \`agent:\` id and a note \`- <now> — adopted (was <their id>)\` — the
+lineage is context for whoever comes next. Otherwise create the task under \`## Doing\` with
 \`started:\` now and \`agent:\` your terminal id ($HC_TERMINAL_ID); if it matches
 a task in Backlog/Next/Blocked, move THAT one — no duplicates. Then keep it
 current as you go: tick subtasks, re-estimate, move to Blocked/Done — the user
