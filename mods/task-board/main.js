@@ -193,20 +193,31 @@ export default class TaskBoard extends View {
       this.noteInput = TextareaState.new({ rows: 2 });
       this.noteOpen = false;
       if (this.startMode) this.startInput.set_value(this.buildStartPrompt(_props.detail, this.startMode));
+      this.handle = cx.focus_handle();
+      this.handle.focus();
+      if (this.startMode) cx.timer.after(150, () => { this.startInput?.focus(); });
       return;
     }
     if (_props?.newTask) {
       const nt = _props.newTask;
+      // No props() calls in init — everything comes from the passed props.
+      this.ntProjectsList = nt.projects ?? [];
+      const validPref = nt.preferred && nt.projects.some((x) => `${x.machine}|${x.root}` === nt.preferred) ? nt.preferred : null;
+      this.ntProject = validPref ?? (nt.projects[0] ? `${nt.projects[0].machine}|${nt.projects[0].root}` : null);
+      this.ntTarget = "new";
       this.ntTitle = InputState.new({ placeholder: "task title — what needs doing" });
       this.ntNotes = TextareaState.new({ rows: 3 });
-      this.ntPrompt = TextareaState.new({ rows: 7 });
-      this.ntProject = nt.projects[0] ? `${nt.projects[0].machine}|${nt.projects[0].root}` : null;
-      this.ntTarget = "new";
       const gen = this.ntGenPrompt(nt);
       this.ntLastGen = gen;
-      this.ntPrompt.set_value(gen);
+      this.ntPrompt = TextareaState.new({ rows: 7, value: gen });
       this.ntTitle.on("change", (_e, cx) => { this.ntRefreshPrompt(); cx.notify(); });
       this.ntNotes.on("change", (_e, cx) => { this.ntRefreshPrompt(); cx.notify(); });
+      // Keyboard: an overlay holds no focus of its own — the window's keyboard
+      // stays wherever it was — unless the mod takes it. Focus handle on the
+      // root, then onto the title input once the first frame exists.
+      this.handle = cx.focus_handle();
+      this.handle.focus();
+      cx.timer.after(150, () => { this.ntTitle?.focus(); });
       return;
     }
     this.installState = {}; // pkey -> "busy" | "done" | error message
@@ -845,6 +856,7 @@ export default class TaskBoard extends View {
         : `written into ## Next assigned to ${target.split("/").pop()}, then a message asks them to pick it up when free`;
 
     return div().size_full().bg(t.background).p(14)
+      .when(Boolean(this.handle), (el) => el.track_focus(this.handle))
       .child(v_flex().size_full().min_h(0).gap(9)
         .child(h_flex().flex_none().items_center().gap(8)
           .child(div().text_size(14).font_semibold().text_color(t.foreground).child("New task"))
@@ -852,8 +864,10 @@ export default class TaskBoard extends View {
           .child(h_flex().id("nt-close").h(22).px(8).rounded(6).flex_none().items_center().cursor_pointer()
             .text_size(11).text_color(t.muted).hover((x) => x.bg(t.hover))
             .on_click(close).child("✕")))
-        .child(div().flex_none().rounded(6).bg(t.canvas).border(1).border_color(t.border).px(6).h(26)
-          .child(this.ntTitle ? Input.new(this.ntTitle) : div()))
+        .child(v_flex().flex_none().gap(4)
+          .child(div().text_size(10.5).text_color(t.dim).child("title"))
+          .child(div().flex_none().rounded(6).bg(t.canvas).border(1).border_color(t.border).px(6).h(26)
+            .child(this.ntTitle ? Input.new(this.ntTitle) : div())))
         .child(v_flex().flex_none().gap(4)
           .child(div().text_size(10.5).text_color(t.dim).child("project — the task file lives at its root"))
           .child(chipRow(projPicks)))
@@ -1057,7 +1071,7 @@ export default class TaskBoard extends View {
   // the file; the write lands long before the agent finishes booting.
 
   ntProjects() {
-    return props()?.newTask?.projects ?? [];
+    return this.ntProjectsList ?? props()?.newTask?.projects ?? [];
   }
 
   ntSelProject() {
@@ -1107,12 +1121,23 @@ export default class TaskBoard extends View {
       cwd: paneCwd.get(a.pane) ?? null, status: a.status ?? null,
       label: a.pane_name || a.title || a.program?.name || a.address,
     })).filter((a) => a.cwd);
+    // Smart default, deterministic not inferred: the task probably belongs to
+    // the project of the space this board tab lives in — the user opened the
+    // dispatch console from that context.
+    let preferred = null;
+    try {
+      const myPane = panes().find((x) => x.pane === props()?.pane);
+      if (myPane?.space) {
+        const hit = projects.find((x) => x.spaceId === myPane.space);
+        if (hit) preferred = `${hit.machine}|${hit.root}`;
+      }
+    } catch { }
     openOverlay({
       mod: "task-board",
       kind: "dialog",
       width: 620,
       height: 0.8,
-      props: { newTask: { projects, agents: agentsList } },
+      props: { newTask: { projects, agents: agentsList, preferred } },
     });
   }
 
@@ -1294,6 +1319,7 @@ export default class TaskBoard extends View {
     const err = typeof this.spawnState === "string" && this.spawnState.startsWith("error:") ? this.spawnState.slice(6) : null;
     const close = (e, cx) => { cx.stop_propagation(); closeOverlay(props().overlay); };
     return v_flex().size_full().p(14).gap(10)
+      .when(Boolean(this.handle), (el) => el.track_focus(this.handle))
       .child(h_flex().gap(8).items_center().flex_none()
         .child(div().flex_1().min_w(0).text_size(15).font_semibold().text_color(t.foreground)
           .child(this.startMode === "restart" ? "Restart task" : "Start task"))
@@ -1401,6 +1427,7 @@ export default class TaskBoard extends View {
     }
 
     return v_flex().size_full().p(14).gap(10)
+      .when(Boolean(this.handle), (el) => el.track_focus(this.handle))
       .child(h_flex().gap(8).items_start().flex_none()
         .child(div().flex_1().min_w(0).text_size(15).font_semibold().text_color(t.foreground).child(d.title))
         .child(div().flex_none().text_size(13).cursor_pointer().text_color(t.dim)
