@@ -1152,8 +1152,8 @@ export default class TaskBoard extends View {
     openOverlay({
       mod: "task-board",
       kind: "dialog",
-      width: 620,
-      height: 0.8,
+      width: 780,
+      height: 0.88,
       props: { newTask: { projects, agents: agentsList, preferred } },
     });
   }
