@@ -217,6 +217,7 @@ export default class TaskBoard extends View {
       // root, then onto the title input once the first frame exists.
       this.handle = cx.focus_handle();
       this.handle.focus();
+      this.ntTitle.focus();
       cx.timer.after(150, () => { this.ntTitle?.focus(); });
       return;
     }
@@ -866,26 +867,30 @@ export default class TaskBoard extends View {
             .on_click(close).child("✕")))
         .child(v_flex().flex_none().gap(4)
           .child(div().text_size(10.5).text_color(t.dim).child("title"))
-          .child(div().flex_none().rounded(6).bg(t.canvas).border(1).border_color(t.border).px(6).h(26)
-            .child(this.ntTitle ? Input.new(this.ntTitle) : div())))
+          .child(this.ntTitle
+            ? Input.new(this.ntTitle).h(28).px(8).rounded(6).border(1).border_color(t.border).bg(t.canvas).text_color(t.foreground)
+            : div()))
         .child(v_flex().flex_none().gap(4)
           .child(div().text_size(10.5).text_color(t.dim).child("project — the task file lives at its root"))
           .child(chipRow(projPicks)))
         .child(v_flex().flex_none().gap(4)
           .child(div().text_size(10.5).text_color(t.dim).child("agent"))
           .when(liveAgents.length === 0 && target !== "new" && target !== "none", (el) => el)
-          .child(chipRow(targetPicks))
+          .child(div().flex_none().max_h(92).overflow_y_scroll()
+            .child(chipRow(targetPicks)))
           .when(target !== "new" && liveAgents.length === 0, (el) => el.child(div().text_size(10).text_color(t.dim)
             .child("no live agents in this project right now — spawn new or capture only"))))
         .child(v_flex().flex_none().gap(4)
           .child(div().text_size(10.5).text_color(t.dim).child("notes — written into the task for context (optional)"))
-          .child(div().flex_none().rounded(6).bg(t.canvas).border(1).border_color(t.border).p(6)
-            .child(this.ntNotes ? Textarea.new(this.ntNotes) : div())))
+          .child(this.ntNotes
+            ? Textarea.new(this.ntNotes).h(64).px(8).py(6).rounded(6).border(1).border_color(t.border).bg(t.canvas).text_color(t.foreground)
+            : div()))
         .when(target !== "none", (el) => el.child(v_flex().flex_1().min_h(0).gap(4)
           .child(div().flex_none().text_size(10.5).text_color(t.dim)
             .child("prompt — auto-drafted from your title and notes; edit freely, your version wins"))
-          .child(div().flex_1().min_h(0).rounded(6).bg(t.canvas).border(1).border_color(t.border).p(6)
-            .child(this.ntPrompt ? Textarea.new(this.ntPrompt) : div()))))
+          .child(this.ntPrompt
+            ? Textarea.new(this.ntPrompt).flex_1().min_h(0).px(8).py(6).rounded(6).border(1).border_color(t.border).bg(t.canvas).text_color(t.foreground)
+            : div())))
         .when(Boolean(err), (el) => el.child(div().flex_none().text_size(11).text_color(t.blocked).child(err)))
         .child(h_flex().flex_none().gap(8).items_center()
           .child(h_flex().id("nt-submit").h(26).px(12).rounded(6).flex_none().items_center().cursor_pointer()
@@ -1329,8 +1334,9 @@ export default class TaskBoard extends View {
       .child(div().flex_none().text_size(12).text_color(t.muted).truncate().child(d.title))
       .child(div().flex_none().text_size(10.5).text_color(t.dim)
         .child(`${d.project ?? d.root?.split("/").pop() ?? ""}${d.machine ? ` · ${d.machine}` : ""} — review the prompt, edit as needed, then spawn`))
-      .child(div().flex_1().min_h(0).rounded(6).bg(t.canvas).border(1).border_color(t.border).p(8)
-        .child(this.startInput ? Textarea.new(this.startInput) : div().text_color(t.dim).child("close and reopen this dialog")))
+      .child(this.startInput
+        ? Textarea.new(this.startInput).flex_1().min_h(0).px(8).py(6).rounded(6).border(1).border_color(t.border).bg(t.canvas).text_color(t.foreground)
+        : div().flex_1().text_color(t.dim).child("close and reopen this dialog"))
       .when(Boolean(err), (el) => el.child(div().flex_none().text_size(11).text_color(t.blocked).child(err)))
       .child(h_flex().gap(8).items_center().flex_none()
         .child(h_flex().h(24).px(10).rounded(6).flex_none().items_center().cursor_pointer()
@@ -1365,8 +1371,9 @@ export default class TaskBoard extends View {
     const err = typeof this.noteState === "string" && this.noteState.startsWith("error:") ? this.noteState.slice(6) : null;
     const done = this.noteState === "done";
     return v_flex().gap(5).flex_none().pt(2)
-      .child(div().flex_none().rounded(6).bg(t.canvas).border(1).border_color(t.border).p(6)
-        .child(this.noteInput ? Textarea.new(this.noteInput) : div()))
+      .child(this.noteInput
+        ? Textarea.new(this.noteInput).h(44).px(8).py(5).rounded(6).border(1).border_color(t.border).bg(t.canvas).text_color(t.foreground)
+        : div())
       .child(h_flex().gap(8).items_center().flex_none()
         .child(h_flex().h(20).px(8).rounded(5).flex_none().items_center().cursor_pointer()
           .text_size(10.5).text_color(busy ? t.dim : t.foreground).bg(t.selected)
@@ -1690,8 +1697,9 @@ export default class TaskBoard extends View {
       .child(div().text_size(11.5).text_color(t.dim).truncate()
         .child((projects.length ? `${projects.length} project${projects.length === 1 ? "" : "s"} · ${count} task${count === 1 ? "" : "s"}` : "watching all spaces")))
       .child(div().flex_1())
-      .child(div().flex_none().w(150).h(22).rounded(6).border(1).border_color(t.border).bg(t.canvas).px(4)
-        .child(this.searchInput ? Input.new(this.searchInput) : div()))
+      .child(this.searchInput
+        ? Input.new(this.searchInput).flex_none().w(150).h(22).rounded(6).border(1).border_color(t.border).bg(t.canvas).px(4).text_color(t.foreground)
+        : div())
       .when(Boolean(q), (el) => el.child(h_flex().id("search-clear").h(22).px(6).rounded(6).flex_none().items_center().cursor_pointer()
         .text_size(11).text_color(t.dim).hover((x) => x.bg(t.hover))
         .tooltip("Clear search")
