@@ -195,6 +195,20 @@ export default class TaskBoard extends View {
       if (this.startMode) this.startInput.set_value(this.buildStartPrompt(_props.detail, this.startMode));
       return;
     }
+    if (_props?.newTask) {
+      const nt = _props.newTask;
+      this.ntTitle = InputState.new({ placeholder: "task title — what needs doing" });
+      this.ntNotes = TextareaState.new({ rows: 3 });
+      this.ntPrompt = TextareaState.new({ rows: 7 });
+      this.ntProject = nt.projects[0] ? `${nt.projects[0].machine}|${nt.projects[0].root}` : null;
+      this.ntTarget = "new";
+      const gen = this.ntGenPrompt(nt);
+      this.ntLastGen = gen;
+      this.ntPrompt.set_value(gen);
+      this.ntTitle.on("change", (_e, cx) => { this.ntRefreshPrompt(); cx.notify(); });
+      this.ntNotes.on("change", (_e, cx) => { this.ntRefreshPrompt(); cx.notify(); });
+      return;
+    }
     this.installState = {}; // pkey -> "busy" | "done" | error message
     this.copiedAt = {};
     this.searchInput = InputState.new({ placeholder: "search tasks…" });
@@ -787,6 +801,101 @@ export default class TaskBoard extends View {
     });
   }
 
+  newTaskView(t, nt) {
+    const close = (e, cx) => { cx.stop_propagation(); closeOverlay(props().overlay); };
+    const pj = this.ntSelProject();
+    const liveAgents = this.ntAgentsIn(pj);
+    const target = this.ntTarget ?? "new";
+    const busy = this.ntBusy === true;
+    const err = this.ntError ?? null;
+
+    const chipRow = (items) => h_flex().flex_none().gap(6).flex_wrap().children(items);
+    const pick = (label, on, tip, fn) => h_flex().h(22).px(8).rounded(6).flex_none().items_center().cursor_pointer()
+      .text_size(11).text_color(on ? t.foreground : t.muted)
+      .when(on, (el) => el.bg(t.selected).border(1).border_color(t.border))
+      .when(!on, (el) => el.border(1).border_color(t.canvas))
+      .hover((x) => x.bg(t.hover))
+      .tooltip(tip)
+      .on_click((e, cx) => { cx.stop_propagation(); fn(); this.ntRefreshPrompt(); cx.notify(); })
+      .child(label);
+
+    const projPicks = this.ntProjects().map((x) => {
+      const key = `${x.machine}|${x.root}`;
+      return pick(
+        `${x.name}${x.machine ? ` · ${x.machine}` : ""}${x.fresh ? " ✱" : ""}`,
+        this.ntProject === key,
+        `${x.root}${x.fresh ? " — no .tasks.md yet: it will be created" : ""}`,
+        () => { this.ntProject = key; if (!this.ntAgentsIn(this.ntSelProject()).some((a) => a.address === this.ntTarget) && this.ntTarget !== "new" && this.ntTarget !== "none") this.ntTarget = "new"; });
+    });
+
+    const targetPicks = [
+      pick("＋ new session", target === "new", "Spawn a fresh agent in the project's space — task goes straight to Doing", () => { this.ntTarget = "new"; this.ntWritten = false; }),
+      ...liveAgents.map((a) => pick(
+        `${a.address.split("/").pop()} ${a.label ?? ""}${a.status ? ` · ${a.status}` : ""}`.trim(),
+        target === a.address,
+        `${a.address} — live in this project; the task waits in Next until they finish current work`,
+        () => { this.ntTarget = a.address; })),
+      pick("— no agent yet", target === "none", "Just capture the task in Next — dispatch later with ▶ start", () => { this.ntTarget = "none"; }),
+    ];
+
+    const hint = target === "new"
+      ? "spawns an agent in the project's space — the file is written first: Doing with started + agent"
+      : target === "none"
+        ? "written into ## Next — no session started; use ▶ start on the card later"
+        : `written into ## Next assigned to ${target.split("/").pop()}, then a message asks them to pick it up when free`;
+
+    return div().size_full().bg(t.background).p(14)
+      .child(v_flex().size_full().min_h(0).gap(9)
+        .child(h_flex().flex_none().items_center().gap(8)
+          .child(div().text_size(14).font_semibold().text_color(t.foreground).child("New task"))
+          .child(div().flex_1())
+          .child(h_flex().id("nt-close").h(22).px(8).rounded(6).flex_none().items_center().cursor_pointer()
+            .text_size(11).text_color(t.muted).hover((x) => x.bg(t.hover))
+            .on_click(close).child("✕")))
+        .child(div().flex_none().rounded(6).bg(t.canvas).border(1).border_color(t.border).px(6).h(26)
+          .child(this.ntTitle ? Input.new(this.ntTitle) : div()))
+        .child(v_flex().flex_none().gap(4)
+          .child(div().text_size(10.5).text_color(t.dim).child("project — the task file lives at its root"))
+          .child(chipRow(projPicks)))
+        .child(v_flex().flex_none().gap(4)
+          .child(div().text_size(10.5).text_color(t.dim).child("agent"))
+          .when(liveAgents.length === 0 && target !== "new" && target !== "none", (el) => el)
+          .child(chipRow(targetPicks))
+          .when(target !== "new" && liveAgents.length === 0, (el) => el.child(div().text_size(10).text_color(t.dim)
+            .child("no live agents in this project right now — spawn new or capture only"))))
+        .child(v_flex().flex_none().gap(4)
+          .child(div().text_size(10.5).text_color(t.dim).child("notes — written into the task for context (optional)"))
+          .child(div().flex_none().rounded(6).bg(t.canvas).border(1).border_color(t.border).p(6)
+            .child(this.ntNotes ? Textarea.new(this.ntNotes) : div())))
+        .when(target !== "none", (el) => el.child(v_flex().flex_1().min_h(0).gap(4)
+          .child(div().flex_none().text_size(10.5).text_color(t.dim)
+            .child("prompt — auto-drafted from your title and notes; edit freely, your version wins"))
+          .child(div().flex_1().min_h(0).rounded(6).bg(t.canvas).border(1).border_color(t.border).p(6)
+            .child(this.ntPrompt ? Textarea.new(this.ntPrompt) : div()))))
+        .when(Boolean(err), (el) => el.child(div().flex_none().text_size(11).text_color(t.blocked).child(err)))
+        .child(h_flex().flex_none().gap(8).items_center()
+          .child(h_flex().id("nt-submit").h(26).px(12).rounded(6).flex_none().items_center().cursor_pointer()
+            .text_size(11.5).text_color(busy ? t.dim : t.foreground)
+            .bg(busy ? t.hover : t.selected)
+            .when(!busy, (el) => el.hover((x) => x.bg(t.hover)))
+            .on_click((e, cx) => {
+              cx.stop_propagation();
+              if (busy) return;
+              this.ntError = null;
+              this.ntBusy = true;
+              cx.notify();
+              cx.spawn(async (cx) => {
+                const r = await this.submitNewTask(cx);
+                this.ntBusy = false;
+                cx.notify();
+                if (r?.ok) closeOverlay(props().overlay);
+              });
+            })
+            .child(busy ? "working…" : target === "none" ? "✚ create task" : "✚ create & dispatch"))
+          .child(div().flex_1())
+          .child(div().text_size(10).text_color(t.dim).max_w(380).child(hint))));
+  }
+
   historyView(t, h) {
     const close = (e, cx) => { cx.stop_propagation(); closeOverlay(props().overlay); };
     const rows = (h.entries ?? []).map((en, i) => {
@@ -925,22 +1034,190 @@ export default class TaskBoard extends View {
       // create the section after the last existing earlier-canonical section
       const want = ORDER.indexOf(targetCol);
       let pos = lines.length;
-      let best = -1;
       for (let i = 0; i < lines.length; i++) {
         const m = /^##\s+(.+?)\s*$/.exec(lines[i]);
         if (m && !lines[i].startsWith("###")) {
           const o = ORDER.indexOf(m[1]);
-          if (o !== -1 && o < want) best = i;
-          if (o !== -1 && o > want && pos === lines.length && best !== -1) pos = i;
+          if (o !== -1 && o > want && pos === lines.length) pos = i;
         }
       }
-      if (best !== -1 && pos !== lines.length) {
+      if (pos !== lines.length) {
         lines.splice(pos, 0, `## ${targetCol}`, "", ...block, "");
       } else {
         lines.push("", `## ${targetCol}`, "", ...block);
       }
     }
     await this.writeFile(d.machine ?? null, path, lines.join("\n"));
+    return { ok: true };
+  }
+
+  // ── New task creation (create + dispatch) ──────────────────────────
+  // Design A: the board writes the file first — the record exists no matter
+  // what the agent does. Spawn-first only because the agent id is needed for
+  // the file; the write lands long before the agent finishes booting.
+
+  ntProjects() {
+    return props()?.newTask?.projects ?? [];
+  }
+
+  ntSelProject() {
+    return this.ntProjects().find((x) => `${x.machine}|${x.root}` === this.ntProject) ?? null;
+  }
+
+  ntAgentsIn(pj) {
+    if (!pj) return [];
+    const inProject = (cwd) => cwd && (cwd === pj.root || cwd.startsWith(pj.root + "/"));
+    return (props()?.newTask?.agents ?? []).filter((a) => a.machine === (pj.machine ?? null) && inProject(a.cwd));
+  }
+
+  ntGenPrompt(nt) {
+    const pj = this.ntProjects().find((x) => `${x.machine}|${x.root}` === this.ntProject) ?? nt.projects[0];
+    const title = (this.ntTitle?.value() ?? "").trim() || "(untitled task)";
+    const notes = (this.ntNotes?.value() ?? "").trim();
+    const ctxBlock = notes ? `\n\nContext the user wrote into the task notes:\n${notes}` : "";
+    if ((this.ntTarget ?? "new") === "new") {
+      return `A task has been created for you in .tasks.md at this project's root: "${title}". It is already under ## Doing with your agent id — read it there, keep the file current per your instructions, and do the work.${ctxBlock}`;
+    }
+    if (this.ntTarget === "none") return "";
+    return `You have been assigned a task in .tasks.md at this project's root: "${title}" — it is under ## Next with your agent id. When you finish your current work, move it to Doing with started: now and do it. Context is in the task's notes.${ctxBlock}`;
+  }
+
+  // Regenerate the prompt only while the user hasn't customized it — once
+  // they type into it, their words win over the template.
+  ntRefreshPrompt() {
+    if (!this.ntPrompt) return;
+    if ((this.ntPrompt.value() ?? "") === (this.ntLastGen ?? "")) {
+      const gen = this.ntGenPrompt(props()?.newTask ?? { projects: [] });
+      this.ntLastGen = gen;
+      this.ntPrompt.set_value(gen);
+    }
+  }
+
+  openNewTask() {
+    const snap = this.snap ?? {};
+    const tracked = (snap.projects ?? []).map((x) => ({ machine: x.machine ?? null, root: x.root, name: x.name, spaceId: x.spaceId, spaceName: x.spaceName, fresh: false }));
+    const fresh = (snap.untracked ?? []).map((x) => ({ machine: x.machine ?? null, root: x.root, name: x.name, spaceId: x.spaceId, spaceName: x.spaceName, fresh: true }));
+    const projects = [...tracked, ...fresh];
+    if (!projects.length) return;
+    // Snapshot live agents with their cwd: machine via space, cwd via pane.
+    const spaceMachine = new Map(spaces().map((sp) => [sp.id, sp.machine ?? null]));
+    const paneCwd = new Map(panes().map((pn) => [pn.pane, pn.cwd]));
+    const agentsList = agents().map((a) => ({
+      address: a.address, machine: spaceMachine.get(a.space) ?? null,
+      cwd: paneCwd.get(a.pane) ?? null, status: a.status ?? null,
+      label: a.pane_name || a.title || a.program?.name || a.address,
+    })).filter((a) => a.cwd);
+    openOverlay({
+      mod: "task-board",
+      kind: "dialog",
+      width: 620,
+      height: 0.8,
+      props: { newTask: { projects, agents: agentsList } },
+    });
+  }
+
+  // Write a fresh task block into the target column. Creates the section in
+  // canonical position when missing, creates the file itself when missing
+  // (an untracked project becomes tracked by the act).
+  async createTaskInFile(d) {
+    const path = `${d.root}/.tasks.md`;
+    let text;
+    try { text = await readTextFile(path, { on: d.machine ?? null }); } catch { text = null; }
+    const created = text == null;
+    if (created) text = SKELETON;
+    const lines = text.replace(/\r\n/g, "\n").split("\n");
+
+    const n = new Date();
+    const pad = (x) => String(x).padStart(2, "0");
+    const stamp = `${n.getFullYear()}-${pad(n.getMonth() + 1)}-${pad(n.getDate())} ${pad(n.getHours())}:${pad(n.getMinutes())}`;
+
+    const block = [`### ${d.title}`];
+    if (d.agent) block.push(`- agent: ${d.agent}`);
+    if (d.started) block.push(`- started: ${stamp}`);
+    block.push("");
+    for (const ln of (d.notes ?? "").split("\n").map((x) => x.trimEnd())) {
+      if (ln.trim()) block.push(ln);
+    }
+    block.push("", `- ${stamp} — created by user${d.agent ? `, assigned to ${d.agent}` : ""}`, "");
+
+    const targetCol = d.col;
+    let secLine = -1, secEnd = lines.length;
+    for (let i = 0; i < lines.length; i++) {
+      if (/^##\s+/.test(lines[i]) && !/^###/.test(lines[i])) {
+        if (lines[i].replace(/\s+$/, "") === `## ${targetCol}`) { secLine = i; }
+        else if (secLine !== -1) { secEnd = i; break; }
+      }
+    }
+    if (secLine !== -1) {
+      let ins = secEnd;
+      while (ins > secLine + 1 && lines[ins - 1].trim() === "") ins--;
+      lines.splice(ins, 0, "", ...block);
+    } else {
+      const want = ORDER.indexOf(targetCol);
+      let pos = lines.length;
+      for (let i = 0; i < lines.length; i++) {
+        const m = /^##\s+(.+?)\s*$/.exec(lines[i]);
+        if (m && !lines[i].startsWith("###")) {
+          const o = ORDER.indexOf(m[1]);
+          if (o !== -1 && o > want && pos === lines.length) pos = i;
+        }
+      }
+      if (pos !== lines.length) lines.splice(pos, 0, `## ${targetCol}`, "", ...block, "");
+      else lines.push("", `## ${targetCol}`, "", ...block);
+    }
+    try {
+      await this.writeFile(d.machine ?? null, path, lines.join("\n"), { create: created });
+    } catch (e) {
+      return { error: `write failed: ${String(e).slice(0, 120)}` };
+    }
+    return { ok: true };
+  }
+
+  async submitNewTask(cx, closeOverlayFn) {
+    const pj = this.ntSelProject();
+    const title = (this.ntTitle?.value() ?? "").trim().replace(/\n/g, " ");
+    if (!pj) return this.ntError = "pick a project";
+    if (!title) return this.ntError = "title is empty";
+    const notes = (this.ntNotes?.value() ?? "").trim();
+    this.ntRefreshPrompt();
+    const prompt = (this.ntPrompt?.value() ?? "").trim();
+    const target = this.ntTarget ?? "new";
+
+    if (target === "new") {
+      if (!prompt) return this.ntError = "prompt is empty";
+      const spawn = await this.spawnTaskAgent(
+        { machine: pj.machine, root: pj.root, spaceId: pj.spaceId, title }, prompt);
+      if (spawn.error) return this.ntError = spawn.error;
+      const bare = (spawn.address ?? "").split("/").pop();
+      const w = await this.createTaskInFile({
+        machine: pj.machine, root: pj.root, col: "Doing",
+        title, notes, agent: bare || null, started: true,
+      });
+      if (w.error) return this.ntError = `agent spawned (${spawn.address ?? "?"}) but file write failed: ${w.error} — the agent will create the task itself per its instructions`;
+      return { ok: true };
+    }
+
+    if (target === "none") {
+      const w = await this.createTaskInFile({ machine: pj.machine, root: pj.root, col: "Next", title, notes });
+      if (w.error) return this.ntError = w.error;
+      return { ok: true };
+    }
+
+    // existing live agent: file first (Design A), then the message.
+    const bare = target.split("/").pop();
+    if (!this.ntWritten) {
+      const w = await this.createTaskInFile({
+        machine: pj.machine, root: pj.root, col: "Next",
+        title, notes, agent: bare,
+      });
+      if (w.error) return this.ntError = w.error;
+      this.ntWritten = true;
+    }
+    if (!prompt) return this.ntError = "prompt is empty";
+    const s = await hc(["send", target, prompt]);
+    if (s?.code !== undefined && s.code !== 0) {
+      return this.ntError = `task written but message failed: ${(s.stderr ?? "").trim().slice(0, 120)} — click dispatch again to resend`;
+    }
     return { ok: true };
   }
 
@@ -974,7 +1251,9 @@ export default class TaskBoard extends View {
     if (r?.code !== undefined && r.code !== 0) return { error: `hc run failed: ${(r.stderr ?? "").trim().slice(0, 120)}` };
     const qtab = machine ? `${machine}/${tabLocal}` : tabLocal;
     try { run("tab.select", { id: qtab }); } catch { }
-    return { ok: true, program: prog.split("/").pop() };
+    let address = null;
+    try { address = JSON.parse((r.stdout ?? "").trim().split("\n")[0]).address ?? null; } catch { }
+    return { ok: true, program: prog.split("/").pop(), address };
   }
 
   detailCopyBtn(t, key, text, label) {
@@ -1357,6 +1636,8 @@ export default class TaskBoard extends View {
     const t = theme();
     const d = props()?.detail;
     if (d) return this.detailView(t, d);
+    const nt = props()?.newTask;
+    if (nt) return this.newTaskView(t, nt);
     const h = props()?.history;
     if (h) return this.historyView(t, h);
     if (props()?.setup) return this.setupView(t);
@@ -1389,6 +1670,12 @@ export default class TaskBoard extends View {
         .tooltip("Clear search")
         .on_click((_e, cx) => { this.searchInput?.set_value(""); cx.notify(); })
         .child("×")))
+      .child(h_flex().id("newtask-toggle").h(22).px(8).rounded(6).flex_none().items_center().cursor_pointer()
+        .text_size(11).text_color(t.muted)
+        .hover((x) => x.bg(t.hover))
+        .tooltip("Create a task — capture it, or dispatch to a new or running agent")
+        .on_click((_e, cx) => { cx.stop_propagation(); this.openNewTask(); })
+        .child("＋ new task"))
       .child(h_flex().id("history-toggle").h(22).px(8).rounded(6).flex_none().items_center().cursor_pointer()
         .text_size(11).text_color(t.muted)
         .hover((x) => x.bg(t.hover))
