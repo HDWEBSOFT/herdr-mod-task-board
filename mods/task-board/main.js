@@ -1,6 +1,6 @@
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex, Textarea, TextareaState, Input, InputState } from "gpui-base";
-import { agents, terminals, panes, spaces, run, theme, checking, window, readTextFile, writeTextFile, exec, appHome, home, hc, props, openOverlay, closeOverlay } from "herdr";
+import { agents, terminals, panes, spaces, run, theme, checking, window, readTextFile, writeTextFile, exec, appHome, home, hc, props, openOverlay, closeOverlay, nextCommand } from "herdr";
 
 // TaskBoard: renders every project's `.tasks.md` as an aggregated kanban.
 // Format spec: tasks-md.md in this mod folder (installed to
@@ -176,6 +176,11 @@ function b64(s) {
 export default class TaskBoard extends View {
   init(_props, cx) {
     this.snap = { phase: "loading" };
+    // Overlay props do not arrive through the init argument — they come via
+    // props(), as every shipped mod with dialog inputs does it. Reading _props
+    // here meant every overlay branch never ran: no input states, no focus
+    // handle — dialogs rendered their fallbacks and nothing was typeable.
+    _props = props() ?? _props ?? {};
     if (_props?.setup) {
       this.snap = { projects: _props.setup.projects ?? [], untracked: _props.setup.untracked ?? [] };
       this.installState = {};
@@ -232,6 +237,13 @@ export default class TaskBoard extends View {
       });
     };
     cx.spawn(async (cx) => { await this.reload(); cx.notify(); });
+    cx.spawn(async (cx) => {
+      for (;;) {
+        const cmd = await nextCommand();
+        if (cmd === "newtask") this.openNewTask();
+        cx.notify();
+      }
+    });
     if (!checking()) {
       cx.timer.every(5000, poll);
       cx.timer.every(30000, (cx) => { if (window()?.visible) cx.notify(); });
