@@ -153,3 +153,23 @@ idle agents instead of spawning fresh ones.
 Rejected: approval/review columns and states (§4), full in-board task
 editing (§2.3), auto-writebacks of derived states (§5), watching the file
 as a work trigger (§3).
+
+## Task creation is a human write — Design A
+
+The board creates tasks, not only corrects them. When a user dispatches new
+work, the board writes the file entry *first* — before the agent even finishes
+booting — so the record exists regardless of what the agent does. The
+alternative (spawn with instructions, let the agent write) makes the dispatch
+invisible exactly when compliance fails, and compliance is the thing this
+whole system learned not to trust. Creation is the human's intention, so the
+human-write path is the right writer; the agent adopts and keeps current.
+
+Column honesty at creation time: spawning a fresh session lands the task in
+Doing (work starts now — true). Assigning to a live agent lands it in Next
+with their agent id (they are busy with something — also true); their own
+instructions move it to Doing when they pick it up. The file never claims
+work is underway before it is.
+
+Retries never duplicate: once the write succeeds the submit path only resends
+the message. The prompt is auto-drafted from title and notes but regenerates
+only until the user edits it — from then on their words win.
