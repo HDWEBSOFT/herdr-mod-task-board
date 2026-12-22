@@ -855,9 +855,9 @@ export default class TaskBoard extends View {
     const targetPicks = [
       pick("＋ new session", target === "new", "Spawn a fresh agent in the project's space — task goes straight to Doing", () => { this.ntTarget = "new"; this.ntWritten = false; }),
       ...liveAgents.map((a) => pick(
-        `${a.address.split("/").pop()} ${a.label ?? ""}${a.status ? ` · ${a.status}` : ""}`.trim(),
+        `${a.address.split("/").pop()}${a.where ? ` ${a.where}` : ""} — ${a.label ?? ""}${a.status ? ` · ${a.status}` : ""}`.trim(),
         target === a.address,
-        `${a.address} — live in this project; the task waits in Next until they finish current work`,
+        `${a.address}${a.where ? ` in ${a.where}` : ""} — live in this project; the task waits in Next until they finish current work`,
         () => { this.ntTarget = a.address; })),
       pick("— no agent yet", target === "none", "Just capture the task in Next — dispatch later with ▶ start", () => { this.ntTarget = "none"; }),
     ];
@@ -1131,13 +1131,20 @@ export default class TaskBoard extends View {
     const projects = [...tracked, ...fresh];
     if (!projects.length) return;
     // Snapshot live agents with their cwd: machine via space, cwd via pane.
-    const spaceMachine = new Map(spaces().map((sp) => [sp.id, sp.machine ?? null]));
-    const paneCwd = new Map(panes().map((pn) => [pn.pane, pn.cwd]));
-    const agentsList = agents().map((a) => ({
-      address: a.address, machine: spaceMachine.get(a.space) ?? null,
-      cwd: paneCwd.get(a.pane) ?? null, status: a.status ?? null,
-      label: a.pane_name || a.title || a.program?.name || a.address,
-    })).filter((a) => a.cwd);
+    const spaceById = new Map(spaces().map((sp) => [sp.id, sp]));
+    const paneById = new Map(panes().map((pn) => [pn.pane, pn]));
+    const agentsList = agents().map((a) => {
+      const sp = spaceById.get(a.space);
+      const pn = paneById.get(a.pane);
+      const tabName = sp?.tabs?.find((tb) => tb.id === pn?.tab)?.name ?? null;
+      const where = [sp?.name, tabName].filter(Boolean).join("/") || null;
+      return {
+        address: a.address, machine: sp?.machine ?? null,
+        cwd: pn?.cwd ?? null, status: a.status ?? null,
+        label: a.pane_name || a.title || a.program?.name || a.address,
+        where,
+      };
+    }).filter((a) => a.cwd);
     // Smart default, deterministic not inferred: the task probably belongs to
     // the project of the space this board tab lives in — the user opened the
     // dispatch console from that context.
