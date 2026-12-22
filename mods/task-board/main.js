@@ -1284,11 +1284,15 @@ export default class TaskBoard extends View {
     const hex = () => "0123456789abcdef"[Math.floor(Math.random() * 16)];
     const tabLocal = "tb" + Array.from({ length: 32 }, hex).join("");
     const name = "task-" + Array.from({ length: 6 }, hex).join("");
+    const progName = prog.split("/").pop();
     const args = ["run", "--keep", "--bg", "--no-parent"];
     if (machine) args.push("--on", machine);
     if (sid) args.push("--label", `herdr.space=${sid}`);
+    // pi-family (pi, hd-agent) boots on whatever default model the machine
+    // configured — fleet defaults are unreliable, so pin the model explicitly.
+    const piModel = ["pi", "hd-agent"].includes(progName) ? ["--model", "swe-2.1"] : [];
     args.push("--label", `herdr.tab=${tabLocal}`, "--name", name, "--cwd", d.root, "--",
-      "sh", "-c", 'PATH="$HOME/.bun/bin:$PATH" exec "$@"', "sh", prog, prompt);
+      "sh", "-c", 'PATH="$HOME/.bun/bin:$PATH" exec "$@"', "sh", prog, ...piModel, prompt);
     const r = await hc(args);
     if (r?.code !== undefined && r.code !== 0) return { error: `hc run failed: ${(r.stderr ?? "").trim().slice(0, 120)}` };
     const qtab = machine ? `${machine}/${tabLocal}` : tabLocal;
