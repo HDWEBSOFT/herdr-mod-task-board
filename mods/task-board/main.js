@@ -846,7 +846,7 @@ export default class TaskBoard extends View {
     const projPicks = this.ntProjects().map((x) => {
       const key = `${x.machine}|${x.root}`;
       return pick(
-        `${x.name}${x.machine ? ` · ${x.machine}` : ""}${x.fresh ? " ✱" : ""}`,
+        `${x.name} · ${x.machine ?? "this computer"}${x.fresh ? " ✱" : ""}`,
         this.ntProject === key,
         `${x.root}${x.fresh ? " — no .tasks.md yet: it will be created" : ""}`,
         () => { this.ntProject = key; if (!this.ntAgentsIn(this.ntSelProject()).some((a) => a.address === this.ntTarget) && this.ntTarget !== "new" && this.ntTarget !== "none") this.ntTarget = "new"; });
