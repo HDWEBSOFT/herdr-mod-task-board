@@ -1,6 +1,6 @@
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex, Textarea, TextareaState, Input, InputState } from "gpui-base";
-import { agents, terminals, panes, spaces, run, theme, checking, window, readTextFile, writeTextFile, exec, appHome, home, hc, props, openOverlay, closeOverlay, nextCommand } from "herdr";
+import { agents, terminals, panes, spaces, run, theme, checking, window, readTextFile, writeTextFile, exec, appHome, home, hc, props, openOverlay, closeOverlay } from "herdr";
 
 // TaskBoard: renders every project's `.tasks.md` as an aggregated kanban.
 // Format spec: tasks-md.md in this mod folder (installed to
@@ -237,13 +237,6 @@ export default class TaskBoard extends View {
       });
     };
     cx.spawn(async (cx) => { await this.reload(); cx.notify(); });
-    cx.spawn(async (cx) => {
-      for (;;) {
-        const cmd = await nextCommand();
-        if (cmd === "newtask") this.openNewTask();
-        cx.notify();
-      }
-    });
     if (!checking()) {
       cx.timer.every(5000, poll);
       cx.timer.every(30000, (cx) => { if (window()?.visible) cx.notify(); });
@@ -548,12 +541,31 @@ export default class TaskBoard extends View {
         .child(div().font_semibold().text_color(t.foreground).child(col.name))
         .child(div().text_color(t.dim).text_size(11.5).child(String(col.tasks.length))))
       .child(v_flex().flex_1().min_h(0).gap(6).px(2).overflow_y_scrollbar().mode("hover")
-        .children((col.name === "Done"
-          // Done is history — the freshest on top, not file order (agents append).
-          ? [...col.tasks].sort((a, b) => (parseTs(b.task.meta.done) ?? 0) - (parseTs(a.task.meta.done) ?? 0))
-          : col.tasks
-        ).map((item) => this.card(t, item.task, col.name, now, item.badge, item.machine, item.root, item.spaceId)))
-        .when(col.tasks.length === 0, (el) => el.child(div().p(8).text_size(11.5).text_color(t.dim).child("—"))));
+        .children((() => {
+          // Render cost is bounded by a 50ms frame budget in the shell — a column
+          // that renders every card it has (Done grows forever) eventually
+          // overruns it and the whole view is interrupted mid-build. Cap what a
+          // column paints; the rest is one click away.
+          const sorted = col.name === "Done"
+            // Done is history — the freshest on top, not file order (agents append).
+            ? [...col.tasks].sort((a, b) => (parseTs(b.task.meta.done) ?? 0) - (parseTs(a.task.meta.done) ?? 0))
+            : col.tasks;
+          const CAP = 15;
+          const expanded = this.expandedCols?.has(col.name);
+          const shown = expanded ? sorted : sorted.slice(0, CAP);
+          return shown.map((item) => this.card(t, item.task, col.name, now, item.badge, item.machine, item.root, item.spaceId));
+        })())
+        .when(col.tasks.length === 0, (el) => el.child(div().p(8).text_size(11.5).text_color(t.dim).child("—"))))
+        .when(!this.expandedCols?.has(col.name) && col.tasks.length > 15, (el) => el.child(
+          h_flex().id(`col-more-${col.name}`).mx(2).h(24).rounded(6).flex_none().items_center().justify_center().cursor_pointer()
+            .text_size(11).text_color(t.dim).hover((x) => x.bg(t.hover))
+            .tooltip("Show every card in this column (slower to paint)")
+            .on_click((_e, cx) => {
+              if (!this.expandedCols) this.expandedCols = new Set();
+              this.expandedCols.add(col.name);
+              cx.notify();
+            })
+            .child(`＋ ${col.tasks.length - 15} more — click to show all`)));
   }
 
   notice(t, title, body) {
