@@ -1235,7 +1235,7 @@ export default class TaskBoard extends View {
     if (target === "new") {
       if (!prompt) return this.ntError = "prompt is empty";
       const spawn = await this.spawnTaskAgent(
-        { machine: pj.machine, root: pj.root, spaceId: pj.spaceId, title }, prompt);
+        { machine: pj.machine, root: pj.root, spaceId: pj.spaceId, title }, prompt, cx);
       if (spawn.error) return this.ntError = spawn.error;
       const bare = (spawn.address ?? "").split("/").pop();
       const w = await this.createTaskInFile({
@@ -1281,7 +1281,20 @@ export default class TaskBoard extends View {
   // Spawning is the only way a board action can start real work: editing the
   // file moves no muscle. Program priority hd-agent → pi → claude, probed in
   // PATH plus the usual install dirs (non-login shells miss them).
-  async spawnTaskAgent(d, prompt) {
+  // The new tab does not exist until the machine adopts the terminal's
+  // herdr.tab label — asynchronous, slower still on remote machines. Selecting
+  // it immediately races the adoption and loses with a "no such tab" toast.
+  // Poll briefly instead; give up silently, the tab appears regardless.
+  selectTabWhenAdopted(cx, qtab, attempts = 14) {
+    const found = spaces().some((sp) => (sp.tabs ?? []).some((tb) => tb.id === qtab));
+    if (found) {
+      try { run("tab.select", { id: qtab }); } catch { }
+      return;
+    }
+    if (attempts > 0) cx.timer.after(500, () => this.selectTabWhenAdopted(cx, qtab, attempts - 1));
+  }
+
+  async spawnTaskAgent(d, prompt, cx) {
     const machine = d.machine ?? null;
     const det = await exec("sh", ["-c", 'for c in hd-agent pi claude; do p=$(command -v $c 2>/dev/null) && { echo "$p"; break; }; for dd in "$HOME/.bun/bin" "$HOME/.local/bin" /opt/homebrew/bin /usr/local/bin; do [ -x "$dd/$c" ] && { echo "$dd/$c"; break 2; }; done; done'], { on: machine, timeout: 10000 });
     const prog = (det.stdout ?? "").trim().split("\n")[0];
@@ -1303,7 +1316,7 @@ export default class TaskBoard extends View {
     const r = await hc(args);
     if (r?.code !== undefined && r.code !== 0) return { error: `hc run failed: ${(r.stderr ?? "").trim().slice(0, 120)}` };
     const qtab = machine ? `${machine}/${tabLocal}` : tabLocal;
-    try { run("tab.select", { id: qtab }); } catch { }
+    if (cx) this.selectTabWhenAdopted(cx, qtab);
     let address = null;
     try { address = JSON.parse((r.stdout ?? "").trim().split("\n")[0]).address ?? null; } catch { }
     return { ok: true, program: prog.split("/").pop(), address };
@@ -1374,7 +1387,7 @@ export default class TaskBoard extends View {
             this.spawnState = "busy";
             cx.notify();
             cx.spawn(async (cx) => {
-              const r = await this.spawnTaskAgent(d, prompt);
+              const r = await this.spawnTaskAgent(d, prompt, cx);
               this.spawnState = r.error ? `error:${r.error}` : "done";
               cx.notify();
               if (r.ok) closeOverlay(props().overlay);
