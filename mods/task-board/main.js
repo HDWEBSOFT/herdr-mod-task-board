@@ -1737,7 +1737,7 @@ export default class TaskBoard extends View {
 
     const q = (this.searchInput?.value() ?? "").trim().toLowerCase();
     const matches = (task) => !q || task.title.toLowerCase().includes(q)
-      || (task.notes ?? "").toLowerCase().includes(q)
+      || (task.notes ?? []).join("\n").toLowerCase().includes(q)
       || (task.subs ?? []).some((x) => x.text.toLowerCase().includes(q));
     const count = projects.reduce((n, x) => n + x.columns.reduce((m, c) => m + c.tasks.length, 0), 0);
     const header = h_flex().px(4).h(28).flex_none().items_center().gap(8)
