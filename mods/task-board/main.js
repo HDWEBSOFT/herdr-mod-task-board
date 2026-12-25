@@ -396,6 +396,13 @@ export default class TaskBoard extends View {
   // not a claim that the live agent owns the task.
   closestLive(machine, root) {
     if (!root) return null;
+    const cacheKey = `${machine ?? ""}|${root}`;
+    if (!this._nearestCache) this._nearestCache = new Map();
+    if (this._nearestCache.has(cacheKey)) return this._nearestCache.get(cacheKey);
+    const finish = (value) => {
+      this._nearestCache.set(cacheKey, value);
+      return value;
+    };
     const f = this._fleet;
     const spaceMachine = new Map((f ? f.spacesList : spaces()).map((sp) => [sp.id, sp.machine ?? null]));
     const paneCwd = new Map((f ? f.panesList : panes()).map((pn) => [pn.pane, pn.cwd]));
@@ -417,12 +424,44 @@ export default class TaskBoard extends View {
         cands.push({ kind: "terminal", term: k, recency: 0 });
       }
     }
-    if (!cands.length) return null;
+    if (!cands.length) return finish(null);
     cands.sort((a, b) => b.recency - a.recency);
-    return cands[0];
+    return finish(cands[0]);
   }
 
-  agentChip(t, task, machine, root) {
+  // A Doing/Blocked task with no `agent:` line is not silently ownerless: say
+  // so, and offer the nearest live project session only as a navigation pointer.
+  // The file remains the source of truth; clicking never assigns the task.
+  missingAgentChip(t, machine, root) {
+    const near = this.closestLive(machine, root);
+    if (!near) {
+      return h_flex().flex_1().min_w(0).gap(5).items_center().text_size(10.5).text_color(t.dim)
+        .bg(t.raised).rounded(5).px(6).h(20)
+        .tooltip("No agent is recorded in .tasks.md, and no live agent in this project could be found")
+        .child(div().flex_none().size(6).rounded_full().bg(t.dim))
+        .child(div().truncate().child("no agent recorded"));
+    }
+    const addr = near.kind === "agent" ? near.agent.address : near.term.address;
+    const short = addr.split("/").pop();
+    const what = near.kind === "agent"
+      ? (near.agent.pane_name || near.agent.title || near.agent.program?.name || short)
+      : (near.term.name || short);
+    return h_flex().flex_1().min_w(0).gap(5).items_center().text_size(10.5).text_color(t.dim).cursor_pointer()
+      .bg(t.raised).rounded(5).px(6).h(20)
+      .hover((x) => x.text_color(t.foreground))
+      .tooltip(`No agent is recorded in .tasks.md — nearest live ${near.kind} in this project: ${what}. Click to focus them; this does not assign the task.`)
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        run(near.kind === "agent" ? "agent.focus" : "terminal.peek", { terminal: addr });
+      })
+      .child(div().flex_none().size(6).rounded_full().bg(t.dim))
+      .child(div().truncate().child(`unassigned · nearest ${short}`));
+  }
+
+  agentChip(t, task, machine, root, colName = null) {
+    if (!task.meta.agent) {
+      return (colName === "Doing" || colName === "Blocked") ? this.missingAgentChip(t, machine, root) : null;
+    }
     const r = this.resolveAgent(task.meta.agent, machine);
     if (!r) return null;
     if (r.kind === "dead") {
@@ -522,7 +561,7 @@ export default class TaskBoard extends View {
     const subsDone = task.subs.filter((s) => s.done).length;
     const tooltip = [task.notes.join("\n"), task.subs.length ? task.subs.map((s) => `${s.done ? "☑" : "☐"} ${s.text}`).join("\n") : ""]
       .filter(Boolean).join("\n\n");
-    const chip = this.agentChip(t, task, machine, root);
+    const chip = this.agentChip(t, task, machine, root, colName);
     const timing = this.timingLine(t, task, colName, now);
     // Overdue but the agent is still alive: offer a nudge — hc sends the agent
     // a short re-estimate request. The file stays the agent's to write.
@@ -1546,7 +1585,7 @@ export default class TaskBoard extends View {
     if (this.startMode) return this.startView(t, d);
     const close = (e, cx) => { cx.stop_propagation(); closeOverlay(props().overlay); };
     const fakeTask = { title: d.title, meta: d.meta ?? {}, notes: d.notes ?? [], subs: d.subs ?? [] };
-    const chip = this.agentChip(t, fakeTask, d.machine, d.root);
+    const chip = this.agentChip(t, fakeTask, d.machine, d.root, d.col);
     const timing = this.timingLine(t, fakeTask, d.col, Date.now());
     const colColor = t[{ Backlog: "dim", Next: "idle", Doing: "working", Blocked: "blocked", Done: "done" }[d.col] ?? "dim"] ?? t.dim;
     const links = taskLinks(fakeTask);
@@ -1848,6 +1887,7 @@ export default class TaskBoard extends View {
         agentsByAddr: new Map(ag.map((a) => [a.address, a])),
         termsByAddr: new Map(tm.map((k) => [k.address, k])),
       };
+      this._nearestCache = new Map();
     }
     const d = props()?.detail;
     if (d) return this.detailView(t, d);

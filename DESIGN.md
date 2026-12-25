@@ -78,6 +78,11 @@ The taxonomy is ordered by how much attention is needed, not by state
 machinery. *paused* is quiet because turn-based agents idle normally;
 *needs you* is loud because nobody is working at all.
 
+When a Doing/Blocked task has no `agent:` line, the board says so instead of
+guessing ownership. If a live session exists in the same project, it is shown
+only as a nearest-session navigation pointer — never as the task's owner, and
+never written back into the file.
+
 ## 6. Attention is the product
 
 The board's value is the quality of attention it enables — and correct state
