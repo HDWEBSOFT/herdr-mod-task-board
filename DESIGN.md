@@ -165,9 +165,12 @@ deeper integration is ever built it is an opt-in bridge with explicit field
 ownership and previews before any write, designed as its own project — the
 board itself stays file-first and provider-agnostic.
 
-First step (read-only): surface links already present in a task's `ref:`
-metadata or notes as clickable http(s) links in the detail dialog. No schema
-change, no provider-specific URL guessing from bare ids like `monday-123` —
+References are read-only in the board: the detail dialog surfaces absolute
+http(s) URLs found in a task's `ref:` metadata or notes as clickable links
+(opening in the browser, scheme-validated by the platform), and shows the
+task's timestamped audit lines as a separate ACTIVITY section so freeform
+notes and durable history don't drown each other. There is no schema change
+and no provider-specific URL guessing from bare ids like `monday-123` —
 a reference is a URL or it is just text.
 
 ## 11. Deferred and rejected
@@ -208,33 +211,3 @@ target cannot change in the same dialog after the write; close and reopen to
 start another task. The prompt is auto-drafted from title and notes but
 regenerates only until the user edits it — from then on their words win.
 
-**Implementation status (2026-12-25): the code does not match this section
-yet.** `submitNewTask` in `mods/task-board/main.js` still spawns first and
-writes after — a write failure leaves a running agent with no file record.
-The intended change, for whoever implements it:
-
-1. For target "new": `createTaskInFile({col: "Next", title, notes})` — no
-   agent, no started — BEFORE `spawnTaskAgent`. Write failure → show error,
-   never spawn. Spawn failure after the write → error says the task is saved
-   in Next and retry only re-spawns.
-2. Record the written payload (`machine/root/title/notes/target`) in
-   `this.ntWritten`; if the user edits any of those after the write, refuse
-   with "close and reopen" rather than duplicating the task. The
-   live-agent branch keeps the same guard (it already writes first).
-3. Wrap the spawn call: a thrown/ambiguous result means the agent may exist —
-   tell the user to check live agents before retrying instead of silently
-   encouraging a double spawn.
-4. The generated prompt for a new session must match the flow: "created
-   under ## Next … move it to ## Doing with started: now and agent: your
-   terminal id ($HC_TERMINAL_ID)" — the agent performs the adoption, the
-   file never claims work before it starts.
-5. Dialog copy follows: the chip tooltip reads "Save the task in Next first,
-   then spawn an agent to pick it up".
-
-Verified acceptance harness (node, extracting `submitNewTask` from the mod):
-write-before-spawn ordering; no spawn after write failure; retry after spawn
-failure spawns again WITHOUT a second write; editing fields after the write
-is refused; the live-agent flow is unchanged (write → `hc send`). Also
-`node --check` and `herdr-app check`. One deliberate behavior change: the
-card of a freshly dispatched task sits in Next for the seconds the agent
-takes to boot and adopt it — that is the honest state, per this section.
