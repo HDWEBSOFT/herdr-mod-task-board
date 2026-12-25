@@ -1119,7 +1119,7 @@ export default class TaskBoard extends View {
             .text_size(11).text_color(t.muted).hover((x) => x.bg(t.hover))
             .on_click(close).child("✕")))
         .child(h_flex().flex_1().min_h(0).gap(14).items_stretch()
-          .child(v_flex().w(264).flex_none().min_h(0).gap(12)
+          .child(v_flex().w(264).flex_none().min_h(0).gap(12).bg(t.canvas).rounded(8).border(1).border_color(t.border).p(10)
             .child(v_flex().flex_none().gap(5)
               .child(label("Project", "the task file lives at its root"))
               .child(div().flex_none().max_h(200).overflow_y_scroll().child(chipRow(projPicks))))
