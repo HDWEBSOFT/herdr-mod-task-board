@@ -627,8 +627,8 @@ export default class TaskBoard extends View {
     }
     return v_flex().px(12).py(9).gap(6).rounded(10).flex_none()
       .bg(pri === "critical" ? t.blocked + "0D" : pri === "low" ? t.raised : t.background)
-      .border(1).border_color((pri === "critical" || pri === "high") ? priColor : t.border).cursor_pointer()
-      .hover((x) => x.border_color((pri === "critical" || pri === "high") ? priColor : t.dim))
+      .border(1).border_color((pri === "critical" || pri === "high") ? priColor : (t[COLORS[colName]] ?? t.dim) + "59").cursor_pointer()
+      .hover((x) => x.border_color((pri === "critical" || pri === "high") ? priColor : (t[COLORS[colName]] ?? t.dim)))
       .on_click(() => this.openDetail(task, colName, machine, badge, root, spaceId, null, pri))
       .when(Boolean(tooltip), (el) => el.tooltip(wrapTip(tooltip)))
       .child(h_flex().gap(6).items_start()
@@ -816,7 +816,7 @@ export default class TaskBoard extends View {
   column(t, col, now) {
     const color = t[COLORS[col.name]] ?? t.dim;
     const scrollId = `tb-col-${this.instanceId}-${col.name}`;
-    return v_flex().flex_1().max_w(420).min_w(0).min_h(0).gap(4).rounded(10).bg(color + "14").border(1).border_color(color + "30").p(6)
+    return v_flex().flex_1().max_w(420).min_w(0).min_h(0).gap(4).rounded(10).bg(t.canvas).border(1).border_color(t.border).p(6)
       .child(h_flex().px(4).h(24).gap(7).flex_none().items_center()
         .child(div().size(8).rounded_full().bg(color))
         .child(div().font_semibold().text_color(t.foreground).child(col.name))
