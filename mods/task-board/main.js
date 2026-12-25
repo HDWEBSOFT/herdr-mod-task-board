@@ -1,5 +1,5 @@
 import { View, div } from "gpui-kit";
-import { h_flex, v_flex, Textarea, TextareaState, Input, InputState } from "gpui-base";
+import { h_flex, v_flex, Textarea, TextareaState, Input, InputState, Scrollbar } from "gpui-base";
 import { agents, terminals, panes, spaces, run, theme, checking, window, readTextFile, writeTextFile, exec, appHome, home, hc, props, openOverlay, closeOverlay } from "herdr";
 
 // TaskBoard: renders every project's `.tasks.md` as an aggregated kanban.
@@ -176,6 +176,7 @@ function b64(s) {
 export default class TaskBoard extends View {
   init(_props, cx) {
     this.snap = { phase: "loading" };
+    this.instanceId = Math.random().toString(36).slice(2);
     // Overlay props do not arrive through the init argument — they come via
     // props(), as every shipped mod with dialog inputs does it. Reading _props
     // here meant every overlay branch never ran: no input states, no focus
@@ -529,7 +530,7 @@ export default class TaskBoard extends View {
       // Status row: read-only facts about the task. Actions live on their own
       // row below — mixing the two overflowed narrow columns and clipped
       // controls mid-label, which read as broken rather than dense.
-      .child(h_flex().gap(8).items_center()
+      .child(h_flex().gap(8).items_center().flex_wrap()
         .when(Boolean(badge), (el) => el.child(div().flex_none().max_w(110).truncate().text_size(10).text_color(t.muted)
           .border(1).border_color(t.border).rounded(4).px(5).py(1).tooltip(badge).child(badge)))
         .when(Boolean(chip), (el) => el.child(chip))
@@ -569,37 +570,42 @@ export default class TaskBoard extends View {
 
   column(t, col, now) {
     const color = t[COLORS[col.name]] ?? t.dim;
+    const scrollId = `tb-col-${this.instanceId}-${col.name}`;
     return v_flex().flex_1().max_w(420).min_w(0).min_h(0).gap(6)
       .child(h_flex().px(4).h(24).gap(7).flex_none().items_center()
         .child(div().size(8).rounded_full().bg(color))
         .child(div().font_semibold().text_color(t.foreground).child(col.name))
         .child(div().px(5).py(1).rounded(4).bg(t.raised).text_color(t.dim).text_size(10).child(String(col.tasks.length))))
-      .child(v_flex().flex_1().min_h(0).gap(6).px(2).overflow_y_scrollbar().mode("hover")
-        .children((() => {
-          // Render cost is bounded by a 50ms frame budget in the shell — a column
-          // that renders every card it has (Done grows forever) eventually
-          // overruns it and the whole view is interrupted mid-build. Cap what a
-          // column paints; the rest is one click away.
-          const sorted = col.name === "Done"
-            // Done is history — the freshest on top, not file order (agents append).
-            ? [...col.tasks].sort((a, b) => (parseTs(b.task.meta.done) ?? 0) - (parseTs(a.task.meta.done) ?? 0))
-            : col.tasks;
-          const CAP = 15;
-          const expanded = this.expandedCols?.has(col.name);
-          const shown = expanded ? sorted : sorted.slice(0, CAP);
-          return shown.map((item) => this.card(t, item.task, col.name, now, item.badge, item.machine, item.root, item.spaceId));
-        })())
-        .when(col.tasks.length === 0, (el) => el.child(div().p(8).text_size(11.5).text_color(t.dim).child("—"))))
-        .when(!this.expandedCols?.has(col.name) && col.tasks.length > 15, (el) => el.child(
-          h_flex().id(`col-more-${col.name}`).mx(2).h(24).rounded(6).flex_none().items_center().justify_center().cursor_pointer()
-            .text_size(11).text_color(t.dim).hover((x) => x.bg(t.hover))
-            .tooltip("Show every card in this column (slower to paint)")
-            .on_click((_e, cx) => {
-              if (!this.expandedCols) this.expandedCols = new Set();
-              this.expandedCols.add(col.name);
-              cx.notify();
-            })
-            .child(`＋ ${col.tasks.length - 15} more — click to show all`)));
+      .child(h_flex().w_full().flex_1().min_w(0).min_h(0).items_stretch()
+        .child(v_flex().id(scrollId).flex_1().min_w(0).h_full().overflow_y_scroll()
+          .child(v_flex().w_full().gap(6).px(2)
+            .children((() => {
+              // Render cost is bounded by a 50ms frame budget in the shell — a column
+              // that renders every card it has (Done grows forever) eventually
+              // overruns it and the whole view is interrupted mid-build. Cap what a
+              // column paints; the rest is one click away.
+              const sorted = col.name === "Done"
+                // Done is history — the freshest on top, not file order (agents append).
+                ? [...col.tasks].sort((a, b) => (parseTs(b.task.meta.done) ?? 0) - (parseTs(a.task.meta.done) ?? 0))
+                : col.tasks;
+              const CAP = 15;
+              const expanded = this.expandedCols?.has(col.name);
+              const shown = expanded ? sorted : sorted.slice(0, CAP);
+              return shown.map((item) => this.card(t, item.task, col.name, now, item.badge, item.machine, item.root, item.spaceId));
+            })())
+            .when(col.tasks.length === 0, (el) => el.child(div().p(8).text_size(11.5).text_color(t.dim).child("—")))
+            .when(!this.expandedCols?.has(col.name) && col.tasks.length > 15, (el) => el.child(
+              h_flex().id(`col-more-${col.name}`).mx(2).h(24).rounded(6).flex_none().items_center().justify_center().cursor_pointer()
+                .text_size(11).text_color(t.dim).hover((x) => x.bg(t.hover))
+                .tooltip("Show every card in this column (slower to paint)")
+                .on_click((_e, cx) => {
+                  if (!this.expandedCols) this.expandedCols = new Set();
+                  this.expandedCols.add(col.name);
+                  cx.notify();
+                })
+                .child(`＋ ${col.tasks.length - 15} more — click to show all`)))))
+        .child(div().relative().flex_none().w(16).h_full()
+          .child(Scrollbar.vertical(scrollId).mode("hover"))));
   }
 
   notice(t, title, body) {
