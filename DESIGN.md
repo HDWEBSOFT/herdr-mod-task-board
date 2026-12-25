@@ -178,6 +178,11 @@ in the assignment itself.
   elevation ramp reads background < canvas < raised in every theme. Flat
   layouts rely on the eye to group loose rows — panels make the grouping
   explicit and survive resizing.
+- **Color lives on small elements, not large areas.** Column-scale washes
+  of the status hue read as carnival noise; the same hue as a thin card
+  border reads as information. Columns stay neutral `canvas`; cards carry
+  the status color on their border (priority critical/high still overrides
+  it — attention outranks status), tightening to the full hue on hover.
 
 ## External references are loose links
 
