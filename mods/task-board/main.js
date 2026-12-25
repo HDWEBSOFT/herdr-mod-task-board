@@ -252,7 +252,7 @@ function b64(s) {
 
 export default class TaskBoard extends View {
   init(_props, cx) {
-    this.snap = { phase: "loading" };
+        this.snap = { phase: "loading" };
     this.instanceId = Math.random().toString(36).slice(2);
     // Overlay props do not arrive through the init argument — they come via
     // props(), as every shipped mod with dialog inputs does it. Reading _props
@@ -1411,7 +1411,7 @@ export default class TaskBoard extends View {
       mod: "task-board",
       kind: "dialog",
       frame: "none",
-      width: 560,
+      width: 680,
       height: 0.65,
       props: {
         detail: {
@@ -1998,6 +1998,16 @@ export default class TaskBoard extends View {
 
     return v_flex().size_full().p(14).gap(10).bg(t.background).rounded(10).border(1).border_color(t.border)
       .when(Boolean(this.handle), (el) => el.track_focus(this.handle))
+      .on_key_down((e, cx) => {
+        if (e.key !== "escape") return;
+        cx.stop_propagation();
+        if (this.titleEditing) {
+          this.titleInput?.set_value(currentTitle);
+          this.titleEditing = false;
+          this.titleError = null;
+          cx.notify();
+        } else closeOverlay(props().overlay);
+      })
       .child(h_flex().gap(8).items_center().flex_none()
         .child(this.titleEditing
           ? h_flex().flex_1().min_w(0).gap(6).items_center()
@@ -2008,7 +2018,7 @@ export default class TaskBoard extends View {
               .text_size(10.5).font_medium().text_color(this.titleBusy ? t.dim : t.accent_foreground)
               .bg(this.titleBusy ? t.hover : t.accent)
               .on_click((e, cx) => { cx.stop_propagation(); if (!this.titleBusy) this.submitTitleEdit(cx); })
-              .child(this.titleBusy ? "saving…" : "save"))
+              .child(this.titleBusy ? "Saving…" : "Save"))
             .child(h_flex().id("detail-title-cancel").h(22).px(7).rounded(5).flex_none().items_center().cursor_pointer()
               .text_size(10.5).text_color(t.muted).border(1).border_color(t.border)
               .hover((x) => x.bg(t.hover))
@@ -2019,7 +2029,7 @@ export default class TaskBoard extends View {
                 this.titleError = null;
                 cx.notify();
               })
-              .child("cancel"))
+              .child("Cancel"))
           : h_flex().id("detail-title-edit").flex_1().min_w(0).gap(6).items_center().cursor_pointer()
             .tooltip("Rename task")
             .on_click((e, cx) => {
@@ -2047,34 +2057,9 @@ export default class TaskBoard extends View {
       .when(Boolean(timing), (el) => el.child(timing))
       .when(Boolean(chip), (el) => el.child(h_flex().flex_none().child(chip)))
       .child(secs)
-      .child(h_flex().gap(5).items_center().flex_none()
-        .child(div().text_size(10).text_color(t.dim).flex_none().child("move to"))
-        .children(["Backlog", "Next", "Doing", "Blocked", "Done", "Cancelled"].map((c) => {
-          const cur = c === d.col;
-          const moving = this.moveState === "busy";
-          return h_flex().h(20).px(7).rounded(5).flex_none().items_center().cursor_pointer()
-            .text_size(10.5).text_color(cur ? t.dim : moving ? t.dim : t.muted)
-            .when(cur, (el) => el.bg(t.selected))
-            .border(1).border_color((t[COLORS[c]] ?? t.dim) + (cur ? "40" : "80"))
-            .when(!cur && !moving, (el) => el.hover((x) => x.bg((t[COLORS[c]] ?? t.dim) + "14").text_color(t.foreground)))
-            .tooltip(cur ? "already here" : `Move to ${c} (writes .tasks.md)`)
-            .on_click((e, cx) => {
-              cx.stop_propagation();
-              if (cur || moving) return;
-              this.moveState = "busy";
-              cx.notify();
-              cx.spawn(async (cx) => {
-                const r = await this.moveTask(dd, c);
-                this.moveState = r.error ? `error:${r.error}` : "done";
-                cx.notify();
-                if (r.ok) closeOverlay(props().overlay);
-              });
-            })
-            .child(c);
-        })))
       .child(h_flex().gap(8).items_center().flex_none().pt(2)
-        .child(this.detailCopyBtn(t, "dtitle", currentTitle, "title"))
-        .child(this.detailCopyBtn(t, "dall", d.raw, "all (markdown)"))
+        .child(this.detailCopyBtn(t, "dtitle", currentTitle, "Title"))
+        .child(this.detailCopyBtn(t, "dall", d.raw, "All (markdown)"))
         .when(Boolean(d.root), (el) => el.child((() => {
           const dead = d.meta?.agent && !agents().some((a) => a.address === d.meta.agent || a.address.endsWith("/" + d.meta.agent)) && !terminals().some((x) => x.address === d.meta.agent);
           const mode = (d.col === "Next" || d.col === "Backlog") ? "start" : (d.col !== "Done" && d.meta?.agent ? "restart" : "start");
@@ -2091,7 +2076,7 @@ export default class TaskBoard extends View {
               cx.notify();
             })
             .child(div().text_size(11).child("▶"))
-            .child("start");
+            .child("Start");
         })()))
         .child(h_flex().h(22).px(8).rounded(6).flex_none().items_center().gap(5).cursor_pointer()
           .text_size(11).text_color(this.noteOpen ? t.foreground : t.muted)
@@ -2100,7 +2085,8 @@ export default class TaskBoard extends View {
           .hover((x) => x.bg(t.hover))
           .tooltip("Add a note to this task — waiting on someone, context to remember")
           .on_click((e, cx) => { cx.stop_propagation(); this.noteOpen = !this.noteOpen; cx.notify(); })
-          .child("✎ note"))
+          .child("✎ Note"))
+        .when(Boolean(d.root), (el) => el.child(this.moveDD(t, d, dd)))
         .child((() => {
           const armed = this.deleteArm === currentTitle;
           return h_flex().h(22).px(8).rounded(6).flex_none().items_center().cursor_pointer()
@@ -2119,11 +2105,59 @@ export default class TaskBoard extends View {
                 else { this.deleteArm = null; cx.notify(); }
               });
             })
-            .child(armed ? "delete — confirm?" : "delete");
+            .child(armed ? "Delete — confirm?" : "Delete");
         })())
         .child(div().flex_1())
-        .child(div().text_size(10).text_color(t.dim).child("click outside or Esc to close")))
+        .child(div().text_size(10).text_color(t.dim).child("Click outside or Esc to close")))
       .when(Boolean(this.noteOpen), (el) => el.child(this.noteRow(t, dd)));
+  }
+
+  // Moving a task is rare — a tucked dropdown keeps the footer light while
+  // the write stays one click away. Mirrors the filter dropdown chrome, but
+  // anchored upward since it lives in the footer.
+  moveDD(t, d, dd) {
+    const moving = this.moveState === "busy";
+    const open = this.openDD === "move";
+    const trigger = h_flex().h(22).px(8).rounded(6).flex_none().items_center().gap(5).cursor_pointer()
+      .text_size(11).text_color(moving ? t.dim : t.muted)
+      .border(1).border_color(open ? t.accent : t.border)
+      .when(open, (el) => el.bg(t.selected))
+      .hover((x) => x.bg(t.hover))
+      .tooltip("Move the task to another column (writes .tasks.md)")
+      .child("Move to")
+      .child(div().flex_none().text_size(8).text_color(t.dim).child("▾"));
+    const panel = v_flex().w(150).p(4).gap(1)
+      .bg(t.raised).border(1).border_color(t.border).rounded(8)
+      .children(["Backlog", "Next", "Doing", "Blocked", "Done", "Cancelled"].map((c) => {
+        const cur = c === d.col;
+        return h_flex().h(24).px(8).rounded(5).flex_none().items_center().gap(6).cursor_pointer()
+          .text_size(11).text_color(cur || moving ? t.dim : t.muted)
+          .when(cur, (el) => el.bg(t.selected))
+          .when(!cur && !moving, (el) => el.hover((x) => x.bg(t.hover).text_color(t.foreground)))
+          .tooltip(cur ? "Already here" : `Move to ${c} — writes .tasks.md`)
+          .on_click((e, cx) => {
+            cx.stop_propagation();
+            if (cur || moving) return;
+            this.openDD = null;
+            this.moveState = "busy";
+            cx.notify();
+            cx.spawn(async (cx) => {
+              const r = await this.moveTask(dd, c);
+              this.moveState = r.error ? `error:${r.error}` : "done";
+              cx.notify();
+              if (r.ok) closeOverlay(props().overlay);
+            });
+          })
+          .child(div().flex_none().size(7).rounded_full().bg(t[COLORS[c]] ?? t.dim))
+          .child(div().flex_1().min_w(0).truncate().child(c))
+          .when(cur, (el) => el.child(div().flex_none().text_size(9).text_color(t.dim).child("●")));
+      }));
+    return Popover.new("fdd-move")
+      .open(open)
+      .anchor("bottom_left")
+      .on_open_change((o, cx) => { this.openDD = o ? "move" : null; cx.notify(); })
+      .trigger(trigger)
+      .content(panel);
   }
 
   copyButton(t, key, label) {
