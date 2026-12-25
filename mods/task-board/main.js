@@ -905,7 +905,7 @@ export default class TaskBoard extends View {
     });
 
     const targetPicks = [
-      pick("＋ new session", target === "new", "Spawn a fresh agent in the project's space — task goes straight to Doing", () => { this.ntTarget = "new"; this.ntWritten = false; }),
+      pick("＋ new session", target === "new", "Save the task in Next first, then spawn an agent to pick it up", () => { this.ntTarget = "new"; }),
       ...liveAgents.map((a) => pick(
         `${a.address.split("/").pop()}${a.where ? ` ${a.where}` : ""} — ${a.label ?? ""}${a.status ? ` · ${a.status}` : ""}`.trim(),
         target === a.address,
@@ -915,7 +915,7 @@ export default class TaskBoard extends View {
     ];
 
     const hint = target === "new"
-      ? "spawns an agent in the project's space — the file is written first: Doing with started + agent"
+      ? "writes the task into Next first, then spawns an agent to move it into Doing"
       : target === "none"
         ? "written into ## Next — no session started; use ▶ start on the card later"
         : `written into ## Next assigned to ${target.split("/").pop()}, then a message asks them to pick it up when free`;
@@ -1135,9 +1135,8 @@ export default class TaskBoard extends View {
   }
 
   // ── New task creation (create + dispatch) ──────────────────────────
-  // Design A: the board writes the file first — the record exists no matter
-  // what the agent does. Spawn-first only because the agent id is needed for
-  // the file; the write lands long before the agent finishes booting.
+  // Design A: the board writes the task into Next before spawning. The new
+  // agent moves it to Doing and records its own id when it starts work.
 
   ntProjects() {
     return this.ntProjectsList ?? props()?.newTask?.projects ?? [];
@@ -1159,7 +1158,7 @@ export default class TaskBoard extends View {
     const notes = (this.ntNotes?.value() ?? "").trim();
     const ctxBlock = notes ? `\n\nContext the user wrote into the task notes:\n${notes}` : "";
     if ((this.ntTarget ?? "new") === "new") {
-      return `A task has been created for you in .tasks.md at this project's root: "${title}". It is already under ## Doing with your agent id — read it there, keep the file current per your instructions, and do the work.${ctxBlock}`;
+      return `A task has been created for you under ## Next in .tasks.md at this project's root: "${title}". Read it, move it to ## Doing with started: now and agent: your terminal id ($HC_TERMINAL_ID), then do the work and keep the file current per your instructions.${ctxBlock}`;
     }
     if (this.ntTarget === "none") return "";
     return `You have been assigned a task in .tasks.md at this project's root: "${title}" — it is under ## Next with your agent id. When you finish your current work, move it to Doing with started: now and do it. Context is in the task's notes.${ctxBlock}`;
@@ -1283,18 +1282,28 @@ export default class TaskBoard extends View {
     this.ntRefreshPrompt();
     const prompt = (this.ntPrompt?.value() ?? "").trim();
     const target = this.ntTarget ?? "new";
+    const written = { machine: pj.machine ?? null, root: pj.root, title, notes, target };
+    if (this.ntWritten && Object.keys(written).some((key) => written[key] !== this.ntWritten[key])) {
+      return this.ntError = "task already saved — restore its title, notes, project and agent to retry, or close this dialog and start it from the card";
+    }
 
     if (target === "new") {
       if (!prompt) return this.ntError = "prompt is empty";
-      const spawn = await this.spawnTaskAgent(
-        { machine: pj.machine, root: pj.root, spaceId: pj.spaceId, title }, prompt, cx);
-      if (spawn.error) return this.ntError = spawn.error;
-      const bare = (spawn.address ?? "").split("/").pop();
-      const w = await this.createTaskInFile({
-        machine: pj.machine, root: pj.root, col: "Doing",
-        title, notes, agent: bare || null, started: true,
-      });
-      if (w.error) return this.ntError = `agent spawned (${spawn.address ?? "?"}) but file write failed: ${w.error} — the agent will create the task itself per its instructions`;
+      if (!this.ntWritten) {
+        const w = await this.createTaskInFile({
+          machine: pj.machine, root: pj.root, col: "Next", title, notes,
+        });
+        if (w.error) return this.ntError = w.error;
+        this.ntWritten = written;
+      }
+      let spawn;
+      try {
+        spawn = await this.spawnTaskAgent(
+          { machine: pj.machine, root: pj.root, spaceId: pj.spaceId, title }, prompt, cx);
+      } catch (e) {
+        return this.ntError = `task saved in Next, but agent startup is uncertain: ${String(e).slice(0, 120)} — check Agents before retrying`;
+      }
+      if (spawn.error) return this.ntError = `task saved in Next, but agent startup is not confirmed: ${spawn.error} — check Agents before retrying`;
       return { ok: true };
     }
 
@@ -1312,7 +1321,7 @@ export default class TaskBoard extends View {
         title, notes, agent: bare,
       });
       if (w.error) return this.ntError = w.error;
-      this.ntWritten = true;
+      this.ntWritten = written;
     }
     if (!prompt) return this.ntError = "prompt is empty";
     const s = await hc(["send", target, prompt]);
