@@ -2061,22 +2061,37 @@ export default class TaskBoard extends View {
         .child(this.detailCopyBtn(t, "dtitle", currentTitle, "Title"))
         .child(this.detailCopyBtn(t, "dall", d.raw, "All (markdown)"))
         .when(Boolean(d.root), (el) => el.child((() => {
-          const dead = d.meta?.agent && !agents().some((a) => a.address === d.meta.agent || a.address.endsWith("/" + d.meta.agent)) && !terminals().some((x) => x.address === d.meta.agent);
-          const mode = (d.col === "Next" || d.col === "Backlog") ? "start" : (d.col !== "Done" && d.meta?.agent ? "restart" : "start");
-          return h_flex().h(22).px(8).rounded(6).flex_none().items_center().gap(5).cursor_pointer()
-            .text_size(11).text_color(t.accent)
-            .border(1).border_color(t.accent + "66").bg(t.accent + "14")
-            .hover((x) => x.bg(t.accent + "26"))
-            .tooltip("Review the prompt and spawn an agent for this task")
+          // Whether spawning makes sense depends on the work state: queued
+          // tasks get Start, a task whose agent died gets Restart, and a task
+          // with a live agent gets neither — a second spawn would duplicate
+          // the worker. Done/Cancelled hide the action entirely.
+          const live = d.meta?.agent && (agents().some((a) => a.address === d.meta.agent || a.address.endsWith("/" + d.meta.agent)) || terminals().some((x) => x.address === d.meta.agent));
+          const dead = Boolean(d.meta?.agent) && !live;
+          const working = d.col === "Doing" || d.col === "Blocked";
+          const finished = d.col === "Done" || d.col === "Cancelled";
+          if (finished) return div().flex_none().w(0);
+          const occupied = working && live;
+          const mode = working && (d.meta?.agent || dead) ? "restart" : "start";
+          const label = mode === "restart" ? "Restart" : "Start";
+          return h_flex().h(22).px(8).rounded(6).flex_none().items_center().gap(5)
+            .text_size(11).text_color(occupied ? t.dim : t.accent)
+            .border(1).border_color(occupied ? t.border : t.accent + "66")
+            .when(!occupied, (el) => el.bg(t.accent + "14").cursor_pointer().hover((x) => x.bg(t.accent + "26")))
+            .tooltip(occupied
+              ? `${d.meta.agent} is on this — spawning another agent would duplicate the work`
+              : mode === "restart"
+                ? "The agent is gone — review the prompt and spawn a fresh one to pick the task back up"
+                : "Review the prompt and spawn an agent for this task")
             .on_click((e, cx) => {
               cx.stop_propagation();
+              if (occupied) return;
               if (!this.startInput) this.startInput = TextareaState.new({ rows: 9 });
               this.startMode = mode;
               this.startInput.set_value(this.buildStartPrompt(dd, mode));
               cx.notify();
             })
-            .child(div().text_size(11).child("▶"))
-            .child("Start");
+            .child(div().text_size(11).child(mode === "restart" ? "↻" : "▶"))
+            .child(label);
         })()))
         .child(h_flex().h(22).px(8).rounded(6).flex_none().items_center().gap(5).cursor_pointer()
           .text_size(11).text_color(this.noteOpen ? t.foreground : t.muted)
