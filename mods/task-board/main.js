@@ -14,20 +14,9 @@ const PRIORITY_LEVELS = ["critical", "high", "med", "low"];
 const PRIORITY_LABEL = { critical: "Critical", high: "High", med: "Med", low: "Low" };
 const PRIORITY_COLOR = { critical: "blocked", high: "working", med: "dim", low: "dim" };
 
-function priorityValue(value) {
-  const p = (value ?? "").trim().toLowerCase();
-  return PRIORITY_LEVELS.includes(p) ? p : null;
-}
-
-// Top-level project priority is the short-lived first model. Keep reading it
-// as a fallback so files written then do not lose their meaning, but new UI
-// writes priority onto the task itself.
 function projectPriority(project) {
-  return priorityValue(project?.meta?.priority) ?? "med";
-}
-
-function taskPriority(task, project = null) {
-  return priorityValue(task?.meta?.priority) ?? projectPriority(project);
+  const p = (project?.meta?.priority ?? "med").trim().toLowerCase();
+  return PRIORITY_LEVELS.includes(p) ? p : "med";
 }
 
 const SPEC_URL = "https://github.com/HDWEBSOFT/herdr-mod-task-board/blob/main/tasks-md.md";
@@ -37,9 +26,8 @@ const SPEC_RAW = "https://raw.githubusercontent.com/HDWEBSOFT/herdr-mod-task-boa
 const QUICK_PROMPT = `Track your work in \`.tasks.md\` at this project's root (create it if missing).
 Format: \`## \` sections are columns — Backlog, Next, Doing, Blocked, Done (create Cancelled when needed) —
 and \`### \` headings are tasks. Under a task heading, \`- key: value\` lines are
-metadata: \`priority\` (\`critical\`/\`high\`/\`med\`/\`low\`, default \`med\`),
-\`agent\` (your terminal id, in $HC_TERMINAL_ID), \`started\`, \`eta\`, \`done\` —
-local time \`YYYY-MM-DD HH:mm\`; eta is a point in time, not a duration.
+metadata: \`agent\` (your terminal id, in $HC_TERMINAL_ID), \`started\`, \`eta\`,
+\`done\` — local time \`YYYY-MM-DD HH:mm\`; eta is a point in time, not a duration.
 \`- [ ]\` lines are subtasks; any other text is notes.
 EVERY work request touches a task — judge the work, not the prompt. FIRST action:
 continuing earlier work → update the task it belongs to; otherwise move the
@@ -286,8 +274,20 @@ export default class TaskBoard extends View {
       // No props() calls in init — everything comes from the passed props.
       this.ntProjectsList = nt.projects ?? [];
       const validPref = nt.preferred && nt.projects.some((x) => `${x.machine}|${x.root}` === nt.preferred) ? nt.preferred : null;
-      this.ntProject = validPref ?? (nt.projects[0] ? `${nt.projects[0].machine}|${nt.projects[0].root}` : null);
+      // The last explicit choice is the default next time — people dispatch
+      // to the same project far more often than they roam. Persisted beats
+      // the contextual guess; either way the entry must still exist.
+      let lastP = null, lastT = null;
+      try { lastP = localStorage.getItem("taskboard.newtask.project"); lastT = localStorage.getItem("taskboard.newtask.target"); } catch { }
+      const validLast = lastP && nt.projects.some((x) => `${x.machine}|${x.root}` === lastP) ? lastP : null;
+      this.ntProject = validLast ?? validPref ?? (nt.projects[0] ? `${nt.projects[0].machine}|${nt.projects[0].root}` : null);
       this.ntTarget = "new";
+      if (lastT === "none") this.ntTarget = "none";
+      else if (lastT && lastT !== "new") {
+        const pj0 = nt.projects.find((x) => `${x.machine}|${x.root}` === this.ntProject);
+        const ok = pj0 && (nt.agents ?? []).some((a) => a.address === lastT && a.machine === (pj0.machine ?? null) && a.cwd && (a.cwd === pj0.root || a.cwd.startsWith(pj0.root + "/")));
+        this.ntTarget = ok ? lastT : "new";
+      }
       this.ntTitle = InputState.new({ placeholder: "task title — what needs doing" });
       this.ntNotes = TextareaState.new({ rows: 3 });
       this.ntNotes.set_auto_grow(3, 9);
@@ -651,7 +651,7 @@ export default class TaskBoard extends View {
       // row below — mixing the two overflowed narrow columns and clipped
       // controls mid-label, which read as broken rather than dense.
       .child(h_flex().gap(8).items_center().flex_wrap()
-        .when(pri !== "med", (el) => el.child(this.statusPill(t, PRIORITY_LABEL[pri], priColor, `Task priority: ${PRIORITY_LABEL[pri]}`)))
+        .when(pri !== "med", (el) => el.child(this.statusPill(t, PRIORITY_LABEL[pri], priColor, `Project priority: ${PRIORITY_LABEL[pri]}`)))
         .when(Boolean(badge), (el) => el.child(div().flex_none().max_w(110).truncate().text_size(10).text_color(t.muted)
           .border(1).border_color(t.border).rounded(4).px(5).py(1).tooltip(badge).child(badge)))
         .when(Boolean(chip), (el) => el.child(chip))
@@ -693,16 +693,16 @@ export default class TaskBoard extends View {
   // whose panel lists the options of one level. Controlled — the board holds
   // the open state so picking an option can close it, which the uncontrolled
   // popover would not do on an inside press.
-  filterDD(t, kind, currentLabel, active, items, pick) {
+  filterDD(t, kind, currentLabel, active, items, pick, maxW = 140) {
     const open = this.openDD === kind;
-    const icon = { m: "icon-machine", s: "icon-workspace", p: "icon-project" }[kind];
+    const icon = { m: "icon-machine", s: "icon-workspace", p: "icon-project" }[kind.replace(/^nt/, "")];
     const trigger = h_flex().h(24).px(9).rounded(6).flex_none().items_center().gap(5).cursor_pointer()
       .text_size(11).text_color(active ? t.foreground : t.muted)
       .border(1).border_color(open ? t.accent : t.border)
       .when(active, (el) => el.bg(t.selected))
       .hover((x) => x.bg(t.hover))
       .when(Boolean(icon), (el) => el.child(svg(`mods/task-board/${icon}.svg`).size(13).flex_none().text_color({ m: t.accent, s: "#6c71c4", p: t.working }[kind] ?? t.dim)))
-      .child(div().flex_none().max_w(140).truncate().child(currentLabel))
+      .child(div().flex_none().max_w(maxW).truncate().child(currentLabel))
       .child(div().flex_none().text_size(8).text_color(t.dim).child("▾"));
     const panel = v_flex().w(230).max_h(300).overflow_y_scroll().p(4).gap(1)
       .bg(t.raised).border(1).border_color(t.border).rounded(8)
@@ -721,8 +721,9 @@ export default class TaskBoard extends View {
       .content(panel);
   }
 
-  // In dialogs, priority is part of the task form rather than a scope filter:
-  // a compact segmented control makes the four choices visible at once.
+  // In dialogs, priority is part of the form rather than a filter: a compact
+  // segmented control makes the four choices visible at once. It still writes
+  // project metadata immediately — the label next to it says so.
   priorityGroup(t, current, pick, enabled = true, tip = null) {
     const cur = PRIORITY_LEVELS.includes(current) ? current : "med";
     return h_flex().h(26).p(1).rounded(7).flex_none().items_center().gap(1)
@@ -739,6 +740,89 @@ export default class TaskBoard extends View {
           .child(div().flex_none().size(6).rounded_full().bg(color))
           .child(PRIORITY_LABEL[id]);
       }));
+  }
+
+  // Project priority is project metadata, not a cascade level. This picker is
+  // therefore always available: with no project filtered it first asks which
+  // project inside its own popover, without touching machine/workspace/project
+  // scope. Picking a level closes the popover and writes the file.
+  projectPriorityDD(t, projects, curProj, pickPriority) {
+    const kind = "pri";
+    const open = this.openDD === kind;
+    const targetKey = this.priPickerTarget;
+    const target = curProj ?? projects.find((x) => `${x.machine ?? ""}|${x.root}` === targetKey) ?? null;
+    const cur = target ? projectPriority(target) : "med";
+    const active = Boolean(curProj && cur !== "med");
+    const trigger = h_flex().h(24).px(9).rounded(6).flex_none().items_center().gap(5).cursor_pointer()
+      .text_size(11).text_color(active ? t.foreground : t.muted)
+      .border(1).border_color(open ? t.accent : t.border)
+      .when(active, (el) => el.bg(t.selected))
+      .hover((x) => x.bg(t.hover))
+      .tooltip("Set a project's priority")
+      .child(div().flex_none().size(7).rounded_full().bg(t[PRIORITY_COLOR[cur]] ?? t.dim))
+      .child(div().flex_none().max_w(140).truncate().child(curProj ? `Priority: ${PRIORITY_LABEL[cur]}` : "Priority"))
+      .child(div().flex_none().text_size(8).text_color(t.dim).child("▾"));
+
+    const back = h_flex().id("pri-back").h(20).px(5).rounded(5).flex_none().items_center().cursor_pointer()
+      .text_size(11).text_color(t.dim).hover((x) => x.bg(t.hover).text_color(t.foreground))
+      .tooltip("Choose another project")
+      .on_click((_e, cx) => { cx.stop_propagation(); this.priPickerTarget = null; cx.notify(); })
+      .child("‹");
+    const header = target
+      ? h_flex().px(7).py(5).flex_none().items_center().gap(6)
+          .when(!curProj, (el) => el.child(back))
+          .child(v_flex().flex_1().min_w(0).gap(1)
+            .child(div().truncate().text_size(11).font_semibold().text_color(t.foreground).child(target.name))
+            .child(div().truncate().text_size(9.5).text_color(t.dim).child(target.machine ?? "this computer")))
+          .child(div().flex_none().size(7).rounded_full().bg(t[PRIORITY_COLOR[cur]] ?? t.dim))
+          .child(div().flex_none().text_size(10).text_color(t.dim).child(PRIORITY_LABEL[cur]))
+      : v_flex().px(9).py(7).flex_none().gap(2)
+          .child(div().text_size(10.5).font_semibold().text_color(t.muted).child("Project priority"))
+          .child(div().text_size(9.5).text_color(t.dim).child("choose a project — board filters stay unchanged"));
+
+    const levelRows = target ? PRIORITY_LEVELS.map((id) => h_flex().h(24).px(8).rounded(5).flex_none().items_center().gap(6).cursor_pointer()
+      .text_size(11).text_color(cur === id ? t.foreground : t.muted)
+      .when(cur === id, (el) => el.bg(t.selected))
+      .hover((x) => x.bg(t.hover))
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        this.openDD = null;
+        this.priPickerTarget = null;
+        pickPriority(id, cx, target);
+        cx.notify();
+      })
+      .child(div().flex_none().size(7).rounded_full().bg(t[PRIORITY_COLOR[id]] ?? t.dim))
+      .child(div().flex_1().min_w(0).truncate().child(PRIORITY_LABEL[id]))
+      .when(cur === id, (el) => el.child(div().flex_none().text_size(10).text_color(t.dim).child("current")))) : [];
+
+    const projectRows = [...projects].sort((a, b) => a.name.localeCompare(b.name) || (a.machine ?? "").localeCompare(b.machine ?? "")).map((x) => {
+      const pri = projectPriority(x);
+      const key = `${x.machine ?? ""}|${x.root}`;
+      return h_flex().h(27).px(8).rounded(5).flex_none().items_center().gap(6).cursor_pointer()
+        .text_size(11).text_color(t.muted)
+        .hover((x2) => x2.bg(t.hover).text_color(t.foreground))
+        .on_click((_e, cx) => { cx.stop_propagation(); this.priPickerTarget = key; cx.notify(); })
+        .child(div().flex_1().min_w(0).truncate().child(`${x.name} · ${x.machine ?? "this computer"}`))
+        .child(div().flex_none().size(7).rounded_full().bg(t[PRIORITY_COLOR[pri]] ?? t.dim))
+        .child(div().flex_none().w(38).text_size(10).text_color(t.dim).child(PRIORITY_LABEL[pri]));
+    });
+    const list = v_flex().p(4).gap(1)
+      .children(projectRows.length ? projectRows : [div().px(8).py(10).text_size(11).text_color(t.dim).child("No tracked projects yet")]);
+    const panel = v_flex().w(target ? 230 : 292).bg(t.raised).border(1).border_color(t.border).rounded(8)
+      .child(header)
+      .child(target
+        ? v_flex().p(4).gap(1).children(levelRows)
+        : div().max_h(280).overflow_y_scroll().child(list));
+
+    return Popover.new("fdd-pri")
+      .open(open)
+      .on_open_change((o, cx) => {
+        this.openDD = o ? kind : null;
+        if (!o) this.priPickerTarget = null;
+        cx.notify();
+      })
+      .trigger(trigger)
+      .content(panel);
   }
 
   column(t, col, now) {
@@ -860,59 +944,41 @@ export default class TaskBoard extends View {
     await this.writeRemote(machine, path, content, append);
   }
 
-  // Task priority is metadata in the task's own meta zone. Missing means med.
-  // Writes use the smallest stable anchor that includes the task heading: a
-  // concurrent edit elsewhere in the file is preserved, and an anchor that no
-  // longer matches fails instead of overwriting it. New priorities are inserted
-  // as the first metadata line so later updates do not depend on agent/started.
-  async setTaskPriority(d, priority) {
+  // Project priority is file-level metadata before the first column. Missing
+  // means med. The write goes through hc's exact replacement rather than a
+  // whole-file rewrite: a concurrent agent edit is preserved, and an anchor
+  // that no longer matches fails instead of overwriting it.
+  async setProjectPriority(project, priority) {
     if (!PRIORITY_LEVELS.includes(priority)) return { error: "unknown priority" };
-    const path = `${d.root}/.tasks.md`;
+    const path = `${project.root}/.tasks.md`;
     let text;
-    try { text = await readTextFile(path, { on: d.machine ?? null }); } catch { text = null; }
+    try { text = await readTextFile(path, { on: project.machine ?? null }); } catch { text = null; }
     if (text == null) return { error: ".tasks.md not found" };
     const newline = text.includes("\r\n") ? "\r\n" : "\n";
     const lines = text.split(/\r?\n/);
-    const idx = lines.findIndex((l) => l.replace(/\s+$/, "") === `### ${d.title}`);
-    if (idx === -1) return { error: "task not found — moved or renamed?" };
-    const heading = lines[idx];
-
-    let metaEnd = idx + 1;
-    while (metaEnd < lines.length && /^[-*]\s+\w[\w-]*\s*:/.test(lines[metaEnd].trim())) metaEnd++;
-    let priorityIdx = -1;
-    for (let i = idx + 1; i < metaEnd; i++) {
-      const m = /^[-*]\s+(\w[\w-]*)\s*:/.exec(lines[i].trim());
-      if (m?.[1] === "priority") { priorityIdx = i; break; }
+    let section = lines.findIndex((l) => /^##\s+/.test(l));
+    let existing = -1;
+    const limit = section === -1 ? lines.length : section;
+    for (let i = 0; i < limit; i++) {
+      const m = /^[-*]\s+(\w[\w-]*)\s*:\s*(.+)$/.exec(lines[i].trim());
+      if (m?.[1] === "priority") { existing = i; break; }
     }
-
-    const targetLine = `- priority: ${priority}`;
-    let oldText, newText;
-    if (priorityIdx !== -1) {
-      if (priorityValue(lines[priorityIdx].split(/:(.*)/)[1]) === priority) return { ok: true };
-      // When priority is first (the shape this writer produces), the anchor is
-      // only heading+priority. If an older/manual file put it later, include
-      // the metadata lines before it so the anchor still names this task.
-      const seg = lines.slice(idx, priorityIdx + 1);
-      const replaced = [...seg];
-      replaced[replaced.length - 1] = targetLine;
-      oldText = seg.join(newline);
-      newText = replaced.join(newline);
+    let oldText = null, newText = null;
+    if (existing !== -1) {
+      const line = lines[existing];
+      if (line === `- priority: ${priority}`) return { ok: true };
+      const prefix = existing === 0 ? "" : newline;
+      oldText = `${prefix}${line}${newline}`;
+      newText = `${prefix}- priority: ${priority}${newline}`;
     } else {
-      const first = lines[idx + 1];
-      if (first !== undefined && /^[-*]\s+\w[\w-]*\s*:/.test(first.trim())) {
-        oldText = `${heading}${newline}${first}`;
-        newText = `${heading}${newline}${targetLine}${newline}${first}`;
-      } else if (first !== undefined) {
-        oldText = `${heading}${newline}`;
-        newText = `${heading}${newline}${targetLine}${newline}`;
-      } else {
-        oldText = heading;
-        newText = `${heading}${newline}${targetLine}`;
-      }
+      if (section === -1) return { error: "no column heading to anchor priority" };
+      const heading = lines[section];
+      const prefix = section === 0 ? "" : newline;
+      oldText = `${prefix}${heading}`;
+      newText = `${prefix}- priority: ${priority}${newline}${newline}${heading}`;
     }
-
     const args = ["file", "edit"];
-    if (d.machine) args.push("--on", d.machine);
+    if (project.machine) args.push("--on", project.machine);
     args.push("--old", oldText, "--new", newText, path);
     const r = await hc(args);
     if (r?.code !== undefined && r.code !== 0) {
@@ -1117,45 +1183,130 @@ export default class TaskBoard extends View {
     const target = this.ntTarget ?? "new";
     const busy = this.ntBusy === true;
     const err = this.ntError ?? null;
-    const curPriority = this.ntPriority ?? "med";
-    const pickPriority = (key) => { this.ntPriority = key; };
+    const pjKey = pj ? `${pj.machine}|${pj.root}` : null;
+    const curPriority = pj ? (this.ntPriorities?.[pjKey] ?? pj.priority ?? "med") : "med";
+    const pickPriority = (key, cx) => {
+      if (!pj || pj.fresh || this.ntPriorityBusy) return;
+      this.ntPriorityBusy = true;
+      cx.spawn(async (cx) => {
+        const r = await this.setProjectPriority(pj, key);
+        this.ntPriorityBusy = false;
+        if (r.ok) {
+          this.ntPriorities = { ...(this.ntPriorities ?? {}), [pjKey]: key };
+          this.ntPriorityError = null;
+        } else this.ntPriorityError = r.error;
+        cx.notify();
+      });
+    };
     const priorityControl = this.priorityGroup(t, curPriority, pickPriority,
-      true, "Task priority — written when the task is created");
+      Boolean(pj && !pj.fresh),
+      pj?.fresh ? "No .tasks.md yet — create the task first, then set project priority" : "Project priority — writes .tasks.md immediately");
 
     const chipRow = (items) => h_flex().flex_none().gap(6).flex_wrap().children(items);
-    const pick = (label, on, tip, fn) => h_flex().h(22).px(8).rounded(6).flex_none().items_center().cursor_pointer()
+    // Mutually-exclusive options read as a radio list, not a row of buttons:
+    // every row opens with a dim ring that fills accent when chosen, the row
+    // itself lifts on hover. No borders — borders are what made choices look
+    // like actions.
+    const radioRing = (on) => h_flex().w(11).h(11).rounded_full().flex_none().items_center().justify_center()
+      .border(1).border_color(on ? t.accent : t.dim)
+      .when(on, (el) => el.child(div().size(5).rounded_full().bg(t.accent)));
+    const pick = (label, on, tip, fn) => h_flex().min_h(24).w_full().px(6).py(2).rounded(6).flex_none().items_center().gap(7).cursor_pointer()
       .text_size(11).text_color(on ? t.foreground : t.muted)
-      .when(on, (el) => el.bg(t.selected).border(1).border_color(t.border))
-      .when(!on, (el) => el.border(1).border_color(t.canvas))
+      .when(on, (el) => el.bg(t.selected))
       .hover((x) => x.bg(t.hover))
       .tooltip(tip)
       .on_click((e, cx) => { cx.stop_propagation(); fn(); this.ntRefreshPrompt(); cx.notify(); })
-      .child(div().max_w(220).truncate().child(label));
+      .child(radioRing(on))
+      .child(div().max_w(216).truncate().child(label));
+    const pickParts = (parts, on, tip, fn) => h_flex().min_h(24).w_full().px(6).py(2).rounded(6).flex_none().items_center().gap(7).cursor_pointer()
+      .text_size(11).text_color(on ? t.foreground : t.muted)
+      .when(on, (el) => el.bg(t.selected))
+      .hover((x) => x.bg(t.hover))
+      .tooltip(tip)
+      .on_click((e, cx) => { cx.stop_propagation(); fn(); this.ntRefreshPrompt(); cx.notify(); })
+      .child(radioRing(on))
+      .children(parts);
 
-    const projPicks = this.ntProjects().map((x) => {
-      const key = `${x.machine}|${x.root}`;
-      return pick(
-        `${x.name} · ${x.machine ?? "this computer"}${x.fresh ? " ✱" : ""}`,
-        this.ntProject === key,
-        `${x.root}${x.fresh ? " — no .tasks.md yet: it will be created" : ""}`,
-        () => { this.ntProject = key; if (!this.ntAgentsIn(this.ntSelProject()).some((a) => a.address === this.ntTarget) && this.ntTarget !== "new" && this.ntTarget !== "none") this.ntTarget = "new"; });
-    });
+    // Project is a drill-down, not a flat list: machine → workspace →
+    // project, the same cascade the board filter uses. Selection is
+    // mandatory here, so coarse picks deterministically select the first
+    // project in scope — no empty intermediate states.
+    const mkM = (x) => x.machine ?? "";
+    const mkP = (x) => `${mkM(x)}|${x.root}`;
+    const mkS = (x) => `${mkM(x)}|${x.spaceId ?? ""}`;
+    const allPs = this.ntProjects();
+    const selM = pj ? mkM(pj) : null;
+    const selS = pj ? mkS(pj) : null;
+    const persistNt = () => {
+      try {
+        localStorage.setItem("taskboard.newtask.project", this.ntProject ?? "");
+        localStorage.setItem("taskboard.newtask.target", this.ntTarget ?? "new");
+      } catch { }
+    };
+    const pickProject = (key) => {
+      this.ntProject = key;
+      if (!this.ntAgentsIn(this.ntSelProject()).some((a) => a.address === this.ntTarget) && this.ntTarget !== "new" && this.ntTarget !== "none") this.ntTarget = "new";
+      persistNt();
+    };
+    const byName = (a, b) => a.name.localeCompare(b.name);
+    const ntMachines = [...new Set(allPs.map(mkM))].sort();
+    const ntMachItems = ntMachines.map((m) => ({ key: m, label: m || "this computer", hint: `${allPs.filter((x) => mkM(x) === m).length}`, on: selM === m }));
+    const inMach = allPs.filter((x) => mkM(x) === selM);
+    const ntSpaceNames = new Map();
+    for (const x of inMach) if (!ntSpaceNames.has(mkS(x))) ntSpaceNames.set(mkS(x), x.spaceName || "(no workspace)");
+    const ntSpaces = [...new Set(inMach.map(mkS))].sort((a, b) => (ntSpaceNames.get(a) ?? "").localeCompare(ntSpaceNames.get(b) ?? ""));
+    const ntSpaceItems = ntSpaces.map((s) => ({ key: s, label: ntSpaceNames.get(s) ?? s, hint: `${inMach.filter((x) => mkS(x) === s).length}`, on: selS === s }));
+    const inSpace = inMach.filter((x) => mkS(x) === selS).sort(byName);
+    const ntProjItems = inSpace.map((x) => ({ key: mkP(x), label: `${x.name}${x.fresh ? " ✱" : ""}`, hint: x.fresh ? "new" : "", on: this.ntProject === mkP(x) }));
+    const pickNtMachine = (m) => { const first = allPs.filter((x) => mkM(x) === m).sort(byName)[0]; if (first) pickProject(mkP(first)); };
+    const pickNtSpace = (s) => { const first = inMach.filter((x) => mkS(x) === s).sort(byName)[0]; if (first) pickProject(mkP(first)); };
+    const projectDDs = v_flex().flex_none().gap(4)
+      .child(this.filterDD(t, "ntm", selM || "this computer", false, ntMachItems, (k) => pickNtMachine(k), 190))
+      .child(this.filterDD(t, "nts", ntSpaceNames.get(selS) ?? "workspace", false, ntSpaceItems, (k) => pickNtSpace(k), 190))
+      .child(this.filterDD(t, "ntp", pj?.name ?? "project", true, ntProjItems, (k) => pickProject(k), 190));
 
-    const targetPicks = [
-      pick("＋ new session", target === "new", "Save the task in Next first, then spawn an agent to pick it up", () => { this.ntTarget = "new"; }),
-      ...liveAgents.map((a) => pick(
-        `${a.address.split("/").pop()}${a.where ? ` ${a.where}` : ""} — ${a.label ?? ""}${a.status ? ` · ${a.status}` : ""}`.trim(),
-        target === a.address,
-        `${a.address}${a.where ? ` in ${a.where}` : ""} — live in this project; the task waits in Next until they finish current work`,
-        () => { this.ntTarget = a.address; })),
-      pick("— no agent yet", target === "none", "Just capture the task in Next — dispatch later with ▶ start", () => { this.ntTarget = "none"; }),
-    ];
+    const pickTarget = (v) => { this.ntTarget = v; persistNt(); };
+    // The two ways a task can leave this dialog are modes, not agents — they
+    // sit side by side on their own row. "Start in a new session" carries
+    // the accent because it is the path that actually starts work.
+    const modePicks = v_flex().flex_none().gap(2)
+      .child(pick("Start in a new session", target === "new", "Save the task in Next first, then spawn an agent to pick it up", () => pickTarget("new")))
+      .child(pick("Track without an agent", target === "none", "Just capture the task in Next — dispatch later with ▶ start", () => pickTarget("none")));
+    const statusColor = (s) => s === "working" ? t.working : s === "done" ? t.done : s === "blocked" || s === "error" ? t.blocked : s === "idle" ? t.idle : t.dim;
+    const agentPicks = liveAgents.map((a) => pickParts([
+      div().flex_none().text_color(t.dim).child(a.address.split("/").pop()),
+      ...(a.where ? (() => {
+        // where is workspace/tab — two different grains of location. The
+        // workspace keeps the violet of its icon; the tab is quieter, dim.
+        const slash = a.where.indexOf("/");
+        const ws = slash === -1 ? a.where : a.where.slice(0, slash);
+        const tab = slash === -1 ? null : a.where.slice(slash);
+        return [
+          div().flex_none().max_w(70).truncate().text_color("#6c71c4").child(ws),
+          ...(tab ? [div().flex_none().max_w(50).truncate().text_color(t.dim).child(tab)] : []),
+        ];
+      })() : []),
+      ...(() => {
+        const m = (a.label ?? "").match(/^(π|devin|claude|pi|gemini|codex)\s*[-:]\s*/i);
+        if (!m) return [div().flex_1().min_w(0).max_w(150).truncate().child(a.label ?? "")];
+        return [
+          div().flex_none().text_color(t.accent).child(m[1]),
+          div().flex_1().min_w(0).max_w(130).truncate().text_color(t.muted).child((a.label ?? "").slice(m[0].length)),
+        ];
+      })(),
+      ...(a.status ? [div().flex_none().text_color(statusColor(a.status)).child(a.status)] : []),
+    ],
+      target === a.address,
+      `${a.address}${a.where ? ` in ${a.where}` : ""} — live in this project; the task waits in Next until they finish current work`,
+      () => pickTarget(a.address)));
 
-    const hint = target === "new"
-      ? "writes the task into Next first, then spawns an agent to move it into Doing"
+    const kw = (s, col) => div().flex_none().font_semibold().text_color(t[col] ?? t.foreground).child(s);
+    const tx = (s) => div().flex_none().child(s);
+    const hintParts = target === "new"
+      ? [tx("Task saved to"), kw("Next", "idle"), tx("→ a new agent moves it to"), kw("Doing", "working")]
       : target === "none"
-        ? "written into ## Next — no session started; use ▶ start on the card later"
-        : `written into ## Next assigned to ${target.split("/").pop()}, then a message asks them to pick it up when free`;
+        ? [tx("Saved to"), kw("Next", "idle"), tx("only — start later with ▶ on the card")]
+        : [tx("Saved to"), kw("Next", "idle"), tx(`for ${target.split("/").pop()} — they pick it up when free`)];
 
     // Field label: capitalized, semibold — the dialog reads as a form, not a
     // scratch pad. The hint stays small and dim beside it.
@@ -1172,7 +1323,7 @@ export default class TaskBoard extends View {
       .on_click((e, cx) => { cx.stop_propagation(); this.ntPromptCompact = !compactPrompt; cx.notify(); })
       .child(compactPrompt ? "expand" : "compact");
     const promptBox = this.ntPrompt ? (() => {
-      const el = Textarea.new(this.ntPrompt).px(8).py(6).rounded(6).border(1).border_color(t.border).bg(t.canvas).text_size(11).text_color(t.foreground);
+      const el = Textarea.new(this.ntPrompt).px(8).py(6).rounded(6).border(1).border_color(t.input).bg(t.background).text_size(11).text_color(t.foreground);
       return compactPrompt ? el.h(92).flex_none() : el.flex_1().min_h(0);
     })() : div();
     const promptSection = (compactPrompt ? v_flex().flex_none().gap(5) : v_flex().flex_1().min_h(0).gap(5))
@@ -1196,30 +1347,32 @@ export default class TaskBoard extends View {
           .child(v_flex().w(264).flex_none().min_h(0).gap(12).bg(t.canvas).rounded(8).border(1).border_color(t.border).p(10)
             .child(v_flex().flex_none().gap(5)
               .child(label("Project", "the task file lives at its root"))
-              .child(div().flex_none().max_h(200).overflow_y_scroll().child(chipRow(projPicks))))
+              .child(projectDDs))
             .child(v_flex().flex_1().min_h(0).gap(5)
               .child(label("Agent"))
-              .child(div().flex_1().min_h(0).overflow_y_scroll().child(chipRow(targetPicks)))
+              .child(modePicks)
+              .child(div().flex_1().min_h(0).overflow_y_scroll().child(v_flex().w_full().gap(2).children(agentPicks)))
               .when(target !== "new" && liveAgents.length === 0, (el) => el.child(div().flex_none().text_size(10).text_color(t.dim)
                 .child("no live agents in this project right now — spawn new or capture only")))))
-          .child(v_flex().flex_1().min_w(0).min_h(0).gap(10)
+          .child(v_flex().flex_1().min_w(0).min_h(0).gap(10).bg(t.canvas).rounded(8).border(1).border_color(t.border).p(10)
             .child(v_flex().flex_none().gap(5)
               .child(label("Title"))
               .child(this.ntTitle
-                ? Input.new(this.ntTitle).h(28).px(8).rounded(6).border(1).border_color(t.border).bg(t.canvas).text_color(t.foreground)
+                ? Input.new(this.ntTitle).h(28).px(8).rounded(6).border(1).border_color(t.input).bg(t.background).text_color(t.foreground)
                 : div()))
             .child(v_flex().flex_none().gap(5)
               .child(label("Context", "written into the task; also seeds the prompt"))
               .child(this.ntNotes
-                ? Textarea.new(this.ntNotes).px(8).py(6).rounded(6).border(1).border_color(t.border).bg(t.canvas).text_size(12).text_color(t.foreground)
+                ? Textarea.new(this.ntNotes).px(8).py(6).rounded(6).border(1).border_color(t.input).bg(t.background).text_size(12).text_color(t.foreground)
                 : div()))
             .child(v_flex().flex_none().gap(5)
-              .child(label("Priority", "task-level · written with the task"))
-              .child(priorityControl))
+              .child(label("Project priority", pj?.fresh ? "available after .tasks.md exists" : "project-level · writes now"))
+              .child(priorityControl)
+              .when(Boolean(this.ntPriorityError), (el) => el.child(div().flex_none().text_size(10).text_color(t.blocked).child(this.ntPriorityError))))
             .when(target !== "none", (el) => el.child(promptSection))))
         .when(Boolean(err), (el) => el.child(div().flex_none().text_size(11).text_color(t.blocked).child(err)))
         .child(h_flex().flex_none().gap(10).items_center()
-          .child(div().flex_1().min_w(0).truncate().text_size(10).text_color(t.dim).child(hint))
+          .child(h_flex().flex_1().min_w(0).gap(4).items_center().text_size(11).text_color(t.muted).children(hintParts))
           .child(h_flex().id("nt-submit").h(26).px(12).rounded(6).flex_none().items_center().cursor_pointer()
             .text_size(11.5).font_medium().text_color(busy ? t.dim : t.accent_foreground)
             .bg(busy ? t.hover : t.accent)
@@ -1495,7 +1648,6 @@ export default class TaskBoard extends View {
     const stamp = `${n.getFullYear()}-${pad(n.getMonth() + 1)}-${pad(n.getDate())} ${pad(n.getHours())}:${pad(n.getMinutes())}`;
 
     const block = [`### ${d.title}`];
-    if (PRIORITY_LEVELS.includes(d.priority)) block.push(`- priority: ${d.priority}`);
     if (d.agent) block.push(`- agent: ${d.agent}`);
     if (d.started) block.push(`- started: ${stamp}`);
     block.push("");
@@ -1546,8 +1698,7 @@ export default class TaskBoard extends View {
     this.ntRefreshPrompt();
     const prompt = (this.ntPrompt?.value() ?? "").trim();
     const target = this.ntTarget ?? "new";
-    const priority = this.ntPriority ?? "med";
-    const written = { machine: pj.machine ?? null, root: pj.root, title, notes, target, priority };
+    const written = { machine: pj.machine ?? null, root: pj.root, title, notes, target };
     if (this.ntWritten && Object.keys(written).some((key) => written[key] !== this.ntWritten[key])) {
       return this.ntError = "task already saved — restore its title, notes, project and agent to retry, or close this dialog and start it from the card";
     }
@@ -1556,7 +1707,7 @@ export default class TaskBoard extends View {
       if (!prompt) return this.ntError = "prompt is empty";
       if (!this.ntWritten) {
         const w = await this.createTaskInFile({
-          machine: pj.machine, root: pj.root, col: "Next", title, notes, priority,
+          machine: pj.machine, root: pj.root, col: "Next", title, notes,
         });
         if (w.error) return this.ntError = w.error;
         this.ntWritten = written;
@@ -1573,7 +1724,7 @@ export default class TaskBoard extends View {
     }
 
     if (target === "none") {
-      const w = await this.createTaskInFile({ machine: pj.machine, root: pj.root, col: "Next", title, notes, priority });
+      const w = await this.createTaskInFile({ machine: pj.machine, root: pj.root, col: "Next", title, notes });
       if (w.error) return this.ntError = w.error;
       return { ok: true };
     }
@@ -1583,7 +1734,7 @@ export default class TaskBoard extends View {
     if (!this.ntWritten) {
       const w = await this.createTaskInFile({
         machine: pj.machine, root: pj.root, col: "Next",
-        title, notes, priority, agent: bare,
+        title, notes, agent: bare,
       });
       if (w.error) return this.ntError = w.error;
       this.ntWritten = written;
@@ -1775,7 +1926,7 @@ export default class TaskBoard extends View {
       if (!d.root || this.priorityBusy) return;
       this.priorityBusy = true;
       cx.spawn(async (cx) => {
-        const r = await this.setTaskPriority(d, key);
+        const r = await this.setProjectPriority({ machine: d.machine ?? null, root: d.root }, key);
         this.priorityBusy = false;
         if (r.ok) {
           this.detailPriority = key;
@@ -1852,7 +2003,7 @@ export default class TaskBoard extends View {
         .when(Boolean(d.project), (el) => el.child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim)
           .child(`${d.project}${d.machine ? ` · ${d.machine}` : ""}`)))
         .when(!d.project, (el) => el.child(div().flex_1()))
-        .when(Boolean(d.root), (el) => el.child(this.priorityGroup(t, curPriority, pickPriority, true, "Task priority — writes .tasks.md immediately"))))
+        .when(Boolean(d.root), (el) => el.child(this.priorityGroup(t, curPriority, pickPriority, true, "Project priority — writes .tasks.md immediately"))))
       .when(Boolean(this.priorityError), (el) => el.child(div().flex_none().text_size(10.5).text_color(t.blocked).child(this.priorityError)))
       .when(Boolean(timing), (el) => el.child(timing))
       .when(Boolean(chip), (el) => el.child(h_flex().flex_none().child(chip)))
@@ -1865,8 +2016,8 @@ export default class TaskBoard extends View {
           return h_flex().h(20).px(7).rounded(5).flex_none().items_center().cursor_pointer()
             .text_size(10.5).text_color(cur ? t.dim : moving ? t.dim : t.muted)
             .when(cur, (el) => el.bg(t.selected))
-            .border(1).border_color(t.border)
-            .when(!cur && !moving, (el) => el.hover((x) => x.bg(t.hover).text_color(t.foreground)))
+            .border(1).border_color((t[COLORS[c]] ?? t.dim) + (cur ? "40" : "80"))
+            .when(!cur && !moving, (el) => el.hover((x) => x.bg((t[COLORS[c]] ?? t.dim) + "14").text_color(t.foreground)))
             .tooltip(cur ? "already here" : `Move to ${c} (writes .tasks.md)`)
             .on_click((e, cx) => {
               cx.stop_propagation();
@@ -1889,9 +2040,9 @@ export default class TaskBoard extends View {
           const dead = d.meta?.agent && !agents().some((a) => a.address === d.meta.agent || a.address.endsWith("/" + d.meta.agent)) && !terminals().some((x) => x.address === d.meta.agent);
           const mode = (d.col === "Next" || d.col === "Backlog") ? "start" : (d.col !== "Done" && d.meta?.agent ? "restart" : "start");
           return h_flex().h(22).px(8).rounded(6).flex_none().items_center().gap(5).cursor_pointer()
-            .text_size(11).text_color(t.done)
-            .border(1).border_color(t.border)
-            .hover((x) => x.bg(t.hover))
+            .text_size(11).text_color(t.accent)
+            .border(1).border_color(t.accent + "66").bg(t.accent + "14")
+            .hover((x) => x.bg(t.accent + "26"))
             .tooltip("Review the prompt and spawn an agent for this task")
             .on_click((e, cx) => {
               cx.stop_propagation();
@@ -1914,9 +2065,10 @@ export default class TaskBoard extends View {
         .child((() => {
           const armed = this.deleteArm === d.title;
           return h_flex().h(22).px(8).rounded(6).flex_none().items_center().cursor_pointer()
-            .text_size(11).text_color(armed ? t.blocked : t.dim)
-            .when(armed, (el) => el.border(1).border_color(t.blocked))
-            .hover((x) => x.bg(t.hover))
+            .text_size(11).text_color(t.blocked)
+            .border(1).border_color(armed ? t.blocked : t.blocked + "55")
+            .when(armed, (el) => el.bg(t.blocked + "14"))
+            .hover((x) => x.bg(t.blocked + "14"))
             .tooltip(armed ? "Click again — this removes the task entirely, no record kept"
               : "Delete the task entirely — for noise, not decisions (use move to Cancelled for those)")
             .on_click((e, cx) => {
@@ -2106,31 +2258,31 @@ export default class TaskBoard extends View {
     const machKey = (x) => x.machine ?? "";
     const projKey = (x) => `${machKey(x)}|${x.root}`;
     const spaceKey = (x) => `${machKey(x)}|${x.spaceId ?? ""}`;
-    let fc = { m: null, s: null, p: null, pri: null };
+    let fc = { m: null, s: null, p: null };
     try { fc = { ...fc, ...JSON.parse(localStorage.getItem("taskboard.filter2") ?? "{}") }; } catch { }
     const oldFilter = localStorage.getItem("taskboard.filter");
     if (!localStorage.getItem("taskboard.filter2") && oldFilter && oldFilter !== "all") {
-      fc = { m: null, s: null, p: oldFilter, pri: null };
+      fc = { m: null, s: null, p: oldFilter };
     }
     localStorage.removeItem("taskboard.filter");
     let fcDirty = !localStorage.getItem("taskboard.filter2");
     if (fc.m !== null && !projects.some((x) => machKey(x) === fc.m)) { fc = { ...fc, m: null, s: null, p: null }; fcDirty = true; }
     if (fc.s && !projects.some((x) => spaceKey(x) === fc.s)) { fc = { ...fc, s: null, p: null }; fcDirty = true; }
     if (fc.p && !projects.some((x) => projKey(x) === fc.p)) { fc = { ...fc, p: null }; fcDirty = true; }
-    if (fc.pri !== null && !PRIORITY_LEVELS.includes(fc.pri)) { fc = { ...fc, pri: null }; fcDirty = true; }
     if (fcDirty) localStorage.setItem("taskboard.filter2", JSON.stringify(fc));
     const pickCascade = (kind, key) => {
-      if (kind === "m") fc = { ...fc, m: key, s: null, p: null };
+      if (kind === "m") fc = { m: key, s: null, p: null };
       else if (kind === "s") fc = { ...fc, s: key, p: null };
-      else if (kind === "pri") fc = { ...fc, pri: key };
       else fc = { ...fc, p: key };
       localStorage.setItem("taskboard.filter2", JSON.stringify(fc));
     };
-    const resetFilters = () => {
-      fc = { m: null, s: null, p: null, pri: null };
-      localStorage.setItem("taskboard.filter2", JSON.stringify(fc));
-    };
 
+    if (!this.colsInit) {
+      this.colsInit = true;
+      this.hiddenCols = new Set();
+      try { this.hiddenCols = new Set(JSON.parse(localStorage.getItem("taskboard.cols") ?? "[]")); } catch { }
+    }
+    const hiddenCols = this.hiddenCols ?? new Set();
     const q = (this.searchInput?.value() ?? "").trim().toLowerCase();
     const matches = (task) => !q || task.title.toLowerCase().includes(q)
       || (task.notes ?? []).join("\n").toLowerCase().includes(q)
@@ -2141,6 +2293,42 @@ export default class TaskBoard extends View {
       .when(showTitle, (el) => el.child(div().text_size(15).font_semibold().text_color(t.foreground).child("Tasks")))
       .child(div().text_size(11.5).text_color(t.dim).truncate()
         .child((projects.length ? `${projects.length} project${projects.length === 1 ? "" : "s"} · ${count} task${count === 1 ? "" : "s"}` : "watching all spaces")))
+      .child((() => {
+        // Column visibility is a rare reach — it lives in a dropdown rather
+        // than spending header width on six checkboxes. The panel stays open
+        // while toggling; the choice persists across restarts.
+        const open = this.openDD === "cols";
+        const toggle = (name, cx) => {
+          if (!this.hiddenCols) this.hiddenCols = new Set();
+          if (this.hiddenCols.has(name)) this.hiddenCols.delete(name); else this.hiddenCols.add(name);
+          try { localStorage.setItem("taskboard.cols", JSON.stringify([...this.hiddenCols])); } catch { }
+          cx.notify();
+        };
+        const trigger = h_flex().h(24).px(9).rounded(6).flex_none().items_center().gap(5).cursor_pointer()
+          .text_size(11).text_color(hiddenCols.size ? t.foreground : t.muted)
+          .border(1).border_color(open ? t.accent : t.border)
+          .when(hiddenCols.size > 0, (el) => el.bg(t.selected))
+          .hover((x) => x.bg(t.hover))
+          .child(svg("mods/task-board/icon-columns.svg").size(13).flex_none().text_color(t.muted))
+          .child(div().flex_none().child(hiddenCols.size ? `Columns · ${ORDER.length - hiddenCols.size}/${ORDER.length}` : "Columns"))
+          .child(div().flex_none().text_size(8).text_color(t.dim).child("▾"));
+        const panel = v_flex().w(190).p(4).gap(1).bg(t.raised).border(1).border_color(t.border).rounded(8)
+          .children(ORDER.map((name) => {
+            const shown = !hiddenCols.has(name);
+            return h_flex().h(24).px(8).rounded(5).flex_none().items_center().gap(7).cursor_pointer()
+              .text_size(11).text_color(shown ? t.foreground : t.dim)
+              .hover((x) => x.bg(t.hover))
+              .on_click((e, cx) => { cx.stop_propagation(); toggle(name, cx); })
+              .child(div().flex_none().text_size(11).text_color(shown ? (t[COLORS[name]] ?? t.dim) : t.dim).child(shown ? "☑" : "☐"))
+              .child(div().flex_none().size(7).rounded_full().bg(t[COLORS[name]] ?? t.dim))
+              .child(div().flex_1().min_w(0).truncate().child(name));
+          }));
+        return Popover.new("fdd-cols")
+          .open(open)
+          .on_open_change((o, cx) => { this.openDD = o ? "cols" : null; cx.notify(); })
+          .trigger(trigger)
+          .content(panel);
+      })())
       .child(div().flex_1())
       .child(h_flex().id("newtask-toggle").h(24).px(9).rounded(6).flex_none().items_center().cursor_pointer()
         .text_size(11).font_semibold().text_color(t.accent_foreground).bg(t.accent)
@@ -2185,29 +2373,33 @@ export default class TaskBoard extends View {
     ];
     const projItems = [
       { key: null, label: "All projects", on: !fc.p },
-      ...[...inSpace].sort((a, b) => a.name.localeCompare(b.name)).map((x) => ({
-        key: projKey(x), label: x.name, hint: x.machine ?? "", on: fc.p === projKey(x),
-      })),
+      ...[...inSpace].sort((a, b) => a.name.localeCompare(b.name)).map((x) => {
+        const pri = projectPriority(x);
+        const hint = [x.machine ?? "", pri === "med" ? "" : PRIORITY_LABEL[pri]].filter(Boolean).join(" · ");
+        return { key: projKey(x), label: x.name, hint, on: fc.p === projKey(x), dot: pri === "med" ? null : t[PRIORITY_COLOR[pri]] };
+      }),
     ];
-    const priorityItems = [
-      { key: null, label: "All priorities", on: fc.pri === null },
-      ...PRIORITY_LEVELS.map((id) => ({
-        key: id, label: PRIORITY_LABEL[id], on: fc.pri === id,
-        dot: t[PRIORITY_COLOR[id]] ?? t.dim,
-      })),
-    ];
-    const priorityControl = this.filterDD(t, "pri", fc.pri ? `Priority: ${PRIORITY_LABEL[fc.pri]}` : "Priority", fc.pri !== null, priorityItems, (k) => pickCascade("pri", k));
+    const pickPriority = (key, cx, target = curProj) => {
+      if (!target) return;
+      cx.spawn(async (cx) => {
+        const r = await this.setProjectPriority(target, key);
+        this.priorityError = r.error ?? null;
+        await this.reload();
+        cx.notify();
+      });
+    };
+    const priorityControl = this.projectPriorityDD(t, projects, curProj, pickPriority);
 
     const filterRow = h_flex().min_h(26).flex_none().items_center().gap(6)
       .child(this.filterDD(t, "m", fc.m === null ? "All machines" : fc.m || "this computer", fc.m !== null, machineItems, (k) => pickCascade("m", k)))
       .child(this.filterDD(t, "s", fc.s ? spaceNames.get(fc.s) ?? "workspace" : "All workspaces", Boolean(fc.s), spaceItems, (k) => pickCascade("s", k)))
       .child(this.filterDD(t, "p", curProj?.name ?? "All projects", Boolean(fc.p), projItems, (k) => pickCascade("p", k)))
       .child(priorityControl)
-      .when(fc.m !== null || Boolean(fc.s) || Boolean(fc.p) || fc.pri !== null, (el) => el.child(h_flex().id("filter-reset").h(24).px(8).rounded(6).flex_none().items_center().cursor_pointer()
+      .when(fc.m !== null || Boolean(fc.s) || Boolean(fc.p), (el) => el.child(h_flex().id("filter-reset").h(24).px(8).rounded(6).flex_none().items_center().cursor_pointer()
         .text_size(11).text_color(t.dim)
         .hover((x) => x.bg(t.hover).text_color(t.foreground))
-        .tooltip("Show every machine, workspace, project and priority again")
-        .on_click((_e, cx) => { cx.stop_propagation(); resetFilters(); cx.notify(); })
+        .tooltip("Show every machine, workspace and project again")
+        .on_click((_e, cx) => { cx.stop_propagation(); pickCascade("m", null); cx.notify(); })
         .child("× reset")))
       .child(div().flex_1())
       .child(this.searchInput
@@ -2217,7 +2409,8 @@ export default class TaskBoard extends View {
         .text_size(11).text_color(t.dim).hover((x) => x.bg(t.hover))
         .tooltip("Clear search")
         .on_click((_e, cx) => { this.searchInput?.set_value(""); cx.notify(); })
-        .child("×")));
+        .child("×")))
+      .when(Boolean(this.priorityError), (el) => el.child(div().text_size(10.5).text_color(t.blocked).child(this.priorityError)));
 
     let body;
     if (snap.phase === "loading") body = this.notice(t, "Loading…", "");
@@ -2231,16 +2424,15 @@ export default class TaskBoard extends View {
         for (const col of x.columns) {
           if (!byCol.has(col.name)) byCol.set(col.name, { name: col.name, tasks: [] });
           const bucket = byCol.get(col.name);
-          for (const task of col.tasks) {
-            const pri = taskPriority(task, x);
-            if ((!fc.pri || pri === fc.pri) && matches(task)) bucket.tasks.push({ task, badge: multi ? x.name : null, machine: x.machine, root: x.root, spaceId: x.spaceId, priority: pri });
-          }
+          for (const task of col.tasks) if (matches(task)) bucket.tasks.push({ task, badge: multi ? x.name : null, machine: x.machine, root: x.root, spaceId: x.spaceId, priority: projectPriority(x) });
         }
       }
       const known = ORDER.filter((name) => byCol.has(name));
       const extra = [...byCol.keys()].filter((name) => !ORDER.includes(name));
-      const columns = [...known, ...extra].map((name) => byCol.get(name));
-      body = columns.length === 0
+      const columns = [...known, ...extra].map((name) => byCol.get(name)).filter((col) => !hiddenCols.has(col.name));
+      body = columns.length === 0 && byCol.size > 0
+        ? this.notice(t, "All columns hidden", "Re-enable columns from the Columns dropdown in the header.")
+        : columns.length === 0
         ? q ? this.notice(t, "No matches", `No tasks match "${q}" — try fewer words`)
           : this.notice(t, "No tasks yet", "The file exists but has no ## sections with tasks.")
         : h_flex().flex_1().min_h(0).items_stretch().gap(8)
