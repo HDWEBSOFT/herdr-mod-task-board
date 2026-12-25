@@ -148,6 +148,21 @@ in the assignment itself.
   their future selves and successors; the board's ✎ note exists for the
   moments there is no agent to ask. Both land in the same place, both are
   read by both.
+- **Scope filter cascades instead of multiplying chips.** Machine, then
+  workspace, then project — three dropdowns, each machine-qualified, a
+  coarser pick resetting the finer ones. A chip per project stopped scaling
+  past one machine of spaces. The text search stays beside them because it
+  answers a different question — task content, not project scope.
+- **Dialogs draw their own chrome.** Every overlay opens with `frame: "none"`
+  and the root element carries the background, rounding and border. The
+  platform frame composited its square background past its own rounded
+  corners — a light seam poked out at every corner — and a mod cannot fix
+  the platform's drawing, only replace it. The cost is the drop shadow;
+  over a dimmed backdrop the border carries the edge well enough.
+- **GPUI rows do not stretch cross-axis.** Any horizontal split with a
+  scrolling side needs `items_stretch()` on the row, or the column sizes to
+  its content and spills past the footer — the new-task dialog's two-column
+  layout being the reminder.
 
 ## External references are loose links
 
