@@ -52,11 +52,11 @@ reasoning behind all of this is in [DESIGN.md](DESIGN.md).
 - **Detail dialog.** Click any card: centered view with copy buttons per
   part — title, notes, subtasks, or the whole task as paste-ready markdown.
   The card's own small copy button copies just the title.
-- **Built-in onboarding.** Projects that aren't tracked yet show up in a
-  "not tracked" row, each with a one-click **install** button that sets up
-  global agent coverage on that machine first. The **? setup** panel has
-  copy-paste prompts and instructions — everything can be done from inside
-  the board, and tracked projects can be uninstalled there too.
+- **Built-in onboarding.** The **⚙ Setup** panel lists projects that aren't
+  tracked yet, each with a one-click **install** button that sets up global
+  agent coverage on that machine first — plus copy-paste prompts and
+  instructions. Everything can be done from inside the board, and tracked
+  projects can be uninstalled there too.
 - **Live agent links.** A task with `agent: macmini/t7` shows the agent's
   live status dot and current title. Click it to jump straight to that
   agent's terminal — even on another machine.
@@ -96,7 +96,7 @@ three ways, with copy buttons:
    working in a project. It carries the whole format in compressed form —
    the agent starts tracking immediately, zero setup.
 2. **One-click per project.** Untracked projects (git repos your terminals
-   are sitting in) appear in the "not tracked" row. Click **＋ install** and
+   are sitting in) are listed in the same panel. Click **＋ install** and
    the board, in order: writes the spec onto that machine (if missing), adds
    the tracking instruction to the machine's **global** agent configs —
    `~/.pi/agent/AGENTS.md` and `~/.claude/CLAUDE.md`, whichever homes exist —
