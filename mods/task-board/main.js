@@ -274,6 +274,9 @@ export default class TaskBoard extends View {
       this.startMode = _props.detail.startMode ?? null;
       this.startInput = TextareaState.new({ rows: 9 });
       this.noteInput = TextareaState.new({ rows: 2 });
+      this.titleInput = InputState.new({ value: _props.detail.title ?? "" });
+      this.titleInput.on("submit", (_e, cx) => this.submitTitleEdit(cx));
+      this.titleEditing = false;
       this.noteOpen = false;
       if (this.startMode) this.startInput.set_value(this.buildStartPrompt(_props.detail, this.startMode));
       this.handle = cx.focus_handle();
@@ -857,6 +860,35 @@ export default class TaskBoard extends View {
       await this.writeFile(d.machine ?? null, path, out.join("\n"));
       return { ok: true };
     } catch (e) { return { error: String(e?.message ?? e) }; }
+  }
+
+  async renameTask(d, nextTitle) {
+    const title = String(nextTitle ?? "").replace(/\s+/g, " ").trim();
+    if (!title) return { error: "title is empty" };
+    if (title.length > 140) return { error: "keep the title under 140 characters" };
+    if (title === d.title) return { ok: true, title };
+    const path = `${d.root}/.tasks.md`;
+    let text;
+    try { text = await readTextFile(path, { on: d.machine ?? null }); } catch { text = null; }
+    if (text == null) return { error: ".tasks.md not found" };
+    const newline = text.includes("\r\n") ? "\r\n" : "\n";
+    const lines = text.split(/\r?\n/);
+    const idx = lines.findIndex((l) => l.replace(/\s+$/, "") === `### ${d.title}`);
+    if (idx === -1) return { error: "task not found — moved or renamed?" };
+    const collision = lines.some((l, i) => i !== idx && l.replace(/\s+$/, "") === `### ${title}`);
+    if (collision) return { error: "another task already has that title" };
+
+    const tail = idx + 1 < lines.length ? newline : "";
+    const oldText = lines[idx] + tail;
+    const newText = `### ${title}` + tail;
+    const args = ["file", "edit"];
+    if (d.machine) args.push("--on", d.machine);
+    args.push("--old", oldText, "--new", newText, path);
+    const r = await hc(args);
+    if (r?.code !== undefined && r.code !== 0) {
+      return { error: (r.stderr ?? r.stdout ?? "edit failed").trim() || "edit failed" };
+    }
+    return { ok: true, title };
   }
 
   async writeFile(machine, path, content, { append = false, create = false } = {}) {
@@ -1769,9 +1801,44 @@ export default class TaskBoard extends View {
       .child(copied ? "✓" : "⧉");
   }
 
+  submitTitleEdit(cx) {
+    const d = props()?.detail;
+    if (!d || !this.titleInput || this.titleBusy) return;
+    const current = this.detailTitle ?? d.title;
+    const next = String(this.titleInput.value() ?? "").replace(/\s+/g, " ").trim();
+    if (!next) {
+      this.titleError = "title is empty";
+      cx.notify();
+      return;
+    }
+    if (next === current) {
+      this.titleEditing = false;
+      this.titleError = null;
+      cx.notify();
+      return;
+    }
+    this.titleBusy = true;
+    this.titleError = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const r = await this.renameTask({ ...d, title: current }, next);
+      this.titleBusy = false;
+      if (r.ok) {
+        this.detailTitle = r.title;
+        this.titleInput.set_value(r.title);
+        this.titleEditing = false;
+        this.titleError = null;
+      } else {
+        this.titleError = r.error;
+      }
+      cx.notify();
+    });
+  }
+
   startView(t, d) {
     const busy = this.spawnState === "busy";
     const err = typeof this.spawnState === "string" && this.spawnState.startsWith("error:") ? this.spawnState.slice(6) : null;
+    const title = this.detailTitle ?? d.title;
     const close = (e, cx) => { cx.stop_propagation(); closeOverlay(props().overlay); };
     return v_flex().size_full().p(14).gap(10).bg(t.background).rounded(10).border(1).border_color(t.border)
       .when(Boolean(this.handle), (el) => el.track_focus(this.handle))
@@ -1781,7 +1848,7 @@ export default class TaskBoard extends View {
         .child(div().flex_none().text_size(13).cursor_pointer().text_color(t.dim)
           .hover((x) => x.text_color(t.foreground)).tooltip("Close (Esc)")
           .on_click(close).child("✕")))
-      .child(div().flex_none().text_size(12).text_color(t.muted).truncate().child(d.title))
+      .child(div().flex_none().text_size(12).text_color(t.muted).truncate().child(title))
       .child(div().flex_none().text_size(10.5).text_color(t.dim)
         .child(`${d.project ?? d.root?.split("/").pop() ?? ""}${d.machine ? ` · ${d.machine}` : ""} — review the prompt, edit as needed, then spawn`))
       .child(this.startInput
@@ -1801,7 +1868,7 @@ export default class TaskBoard extends View {
             this.spawnState = "busy";
             cx.notify();
             cx.spawn(async (cx) => {
-              const r = await this.spawnTaskAgent(d, prompt, cx);
+              const r = await this.spawnTaskAgent({ ...d, title }, prompt, cx);
               this.spawnState = r.error ? `error:${r.error}` : "done";
               cx.notify();
               if (r.ok) closeOverlay(props().overlay);
@@ -1852,7 +1919,9 @@ export default class TaskBoard extends View {
   detailView(t, d) {
     if (this.startMode) return this.startView(t, d);
     const close = (e, cx) => { cx.stop_propagation(); closeOverlay(props().overlay); };
-    const fakeTask = { title: d.title, meta: d.meta ?? {}, notes: d.notes ?? [], subs: d.subs ?? [] };
+    const currentTitle = this.detailTitle ?? d.title;
+    const dd = { ...d, title: currentTitle };
+    const fakeTask = { title: currentTitle, meta: d.meta ?? {}, notes: d.notes ?? [], subs: d.subs ?? [] };
     const chip = this.agentChip(t, fakeTask, d.machine, d.root, d.col);
     const timing = this.timingLine(t, fakeTask, d.col, Date.now());
     const colColor = t[{ Backlog: "dim", Next: "idle", Doing: "working", Blocked: "blocked", Done: "done" }[d.col] ?? "dim"] ?? t.dim;
@@ -1863,7 +1932,7 @@ export default class TaskBoard extends View {
       if (!d.root || this.priorityBusy) return;
       this.priorityBusy = true;
       cx.spawn(async (cx) => {
-        const r = await this.setTaskPriority(d, key);
+        const r = await this.setTaskPriority(dd, key);
         this.priorityBusy = false;
         if (r.ok) {
           this.detailPriority = key;
@@ -1929,11 +1998,44 @@ export default class TaskBoard extends View {
 
     return v_flex().size_full().p(14).gap(10).bg(t.background).rounded(10).border(1).border_color(t.border)
       .when(Boolean(this.handle), (el) => el.track_focus(this.handle))
-      .child(h_flex().gap(8).items_start().flex_none()
-        .child(div().flex_1().min_w(0).text_size(15).font_semibold().text_color(t.foreground).child(d.title))
+      .child(h_flex().gap(8).items_center().flex_none()
+        .child(this.titleEditing
+          ? h_flex().flex_1().min_w(0).gap(6).items_center()
+            .child(this.titleInput
+              ? Input.new(this.titleInput).flex_1().h(26).px(7).rounded(6).border(1).border_color(t.border).bg(t.canvas).text_color(t.foreground)
+              : div().flex_1())
+            .child(h_flex().id("detail-title-save").h(22).px(8).rounded(5).flex_none().items_center().cursor_pointer()
+              .text_size(10.5).font_medium().text_color(this.titleBusy ? t.dim : t.accent_foreground)
+              .bg(this.titleBusy ? t.hover : t.accent)
+              .on_click((e, cx) => { cx.stop_propagation(); if (!this.titleBusy) this.submitTitleEdit(cx); })
+              .child(this.titleBusy ? "saving…" : "save"))
+            .child(h_flex().id("detail-title-cancel").h(22).px(7).rounded(5).flex_none().items_center().cursor_pointer()
+              .text_size(10.5).text_color(t.muted).border(1).border_color(t.border)
+              .hover((x) => x.bg(t.hover))
+              .on_click((e, cx) => {
+                cx.stop_propagation();
+                this.titleInput?.set_value(currentTitle);
+                this.titleEditing = false;
+                this.titleError = null;
+                cx.notify();
+              })
+              .child("cancel"))
+          : h_flex().id("detail-title-edit").flex_1().min_w(0).gap(6).items_center().cursor_pointer()
+            .tooltip("Rename task")
+            .on_click((e, cx) => {
+              cx.stop_propagation();
+              this.titleInput?.set_value(currentTitle);
+              this.titleEditing = true;
+              this.titleError = null;
+              cx.notify();
+              cx.timer.after(50, () => { this.titleInput?.focus(); });
+            })
+            .child(div().flex_1().min_w(0).truncate().text_size(15).font_semibold().text_color(t.foreground).child(currentTitle))
+            .child(div().flex_none().text_size(11).text_color(t.dim).child("✎")))
         .child(div().flex_none().text_size(13).cursor_pointer().text_color(t.dim)
           .hover((x) => x.text_color(t.foreground)).tooltip("Close (Esc)")
           .on_click(close).child("✕")))
+      .when(Boolean(this.titleError), (el) => el.child(div().flex_none().text_size(10.5).text_color(t.blocked).child(this.titleError)))
       .child(h_flex().gap(8).items_center().flex_none()
         .child(div().flex_none().size(8).rounded_full().bg(colColor))
         .child(div().flex_none().text_size(11.5).text_color(t.foreground).child(d.col))
@@ -1962,7 +2064,7 @@ export default class TaskBoard extends View {
               this.moveState = "busy";
               cx.notify();
               cx.spawn(async (cx) => {
-                const r = await this.moveTask(d, c);
+                const r = await this.moveTask(dd, c);
                 this.moveState = r.error ? `error:${r.error}` : "done";
                 cx.notify();
                 if (r.ok) closeOverlay(props().overlay);
@@ -1971,7 +2073,7 @@ export default class TaskBoard extends View {
             .child(c);
         })))
       .child(h_flex().gap(8).items_center().flex_none().pt(2)
-        .child(this.detailCopyBtn(t, "dtitle", d.title, "title"))
+        .child(this.detailCopyBtn(t, "dtitle", currentTitle, "title"))
         .child(this.detailCopyBtn(t, "dall", d.raw, "all (markdown)"))
         .when(Boolean(d.root), (el) => el.child((() => {
           const dead = d.meta?.agent && !agents().some((a) => a.address === d.meta.agent || a.address.endsWith("/" + d.meta.agent)) && !terminals().some((x) => x.address === d.meta.agent);
@@ -1985,7 +2087,7 @@ export default class TaskBoard extends View {
               cx.stop_propagation();
               if (!this.startInput) this.startInput = TextareaState.new({ rows: 9 });
               this.startMode = mode;
-              this.startInput.set_value(this.buildStartPrompt(d, mode));
+              this.startInput.set_value(this.buildStartPrompt(dd, mode));
               cx.notify();
             })
             .child(div().text_size(11).child("▶"))
@@ -2000,7 +2102,7 @@ export default class TaskBoard extends View {
           .on_click((e, cx) => { cx.stop_propagation(); this.noteOpen = !this.noteOpen; cx.notify(); })
           .child("✎ note"))
         .child((() => {
-          const armed = this.deleteArm === d.title;
+          const armed = this.deleteArm === currentTitle;
           return h_flex().h(22).px(8).rounded(6).flex_none().items_center().cursor_pointer()
             .text_size(11).text_color(t.blocked)
             .border(1).border_color(armed ? t.blocked : t.blocked + "55")
@@ -2010,9 +2112,9 @@ export default class TaskBoard extends View {
               : "Delete the task entirely — for noise, not decisions (use move to Cancelled for those)")
             .on_click((e, cx) => {
               cx.stop_propagation();
-              if (!armed) { this.deleteArm = d.title; cx.notify(); return; }
+              if (!armed) { this.deleteArm = currentTitle; cx.notify(); return; }
               cx.spawn(async (cx) => {
-                const r = await this.deleteTask(d);
+                const r = await this.deleteTask(dd);
                 if (r.ok) closeOverlay(props().overlay);
                 else { this.deleteArm = null; cx.notify(); }
               });
@@ -2021,7 +2123,7 @@ export default class TaskBoard extends View {
         })())
         .child(div().flex_1())
         .child(div().text_size(10).text_color(t.dim).child("click outside or Esc to close")))
-      .when(Boolean(this.noteOpen), (el) => el.child(this.noteRow(t, d)));
+      .when(Boolean(this.noteOpen), (el) => el.child(this.noteRow(t, dd)));
   }
 
   copyButton(t, key, label) {
