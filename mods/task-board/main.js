@@ -1281,9 +1281,13 @@ export default class TaskBoard extends View {
         const slash = a.where.indexOf("/");
         const ws = slash === -1 ? a.where : a.where.slice(0, slash);
         const tab = slash === -1 ? null : a.where.slice(slash);
+        // One continuous location string — "Avocado/prod" reads as a single
+        // path, the color shift inside it is the only separation.
         return [
-          div().flex_none().max_w(70).truncate().text_color("#6c71c4").child(ws),
-          ...(tab ? [div().flex_none().max_w(50).truncate().text_color(t.dim).child(tab)] : []),
+          h_flex().flex_none().max_w(110).items_center().children([
+            div().flex_none().max_w(70).truncate().text_color("#6c71c4").child(ws),
+            ...(tab ? [div().flex_none().max_w(50).truncate().text_color(t.dim).child(tab)] : []),
+          ]),
         ];
       })() : []),
       ...(() => {
