@@ -153,15 +153,17 @@ in the assignment itself.
   coarser pick resetting the finer ones. A chip per project stopped scaling
   past one machine of spaces. The text search stays beside them because it
   answers a different question — task content, not project scope.
-- **Project priority is file metadata, not task state.** An optional
-  top-level `priority:` line before the first column carries `critical`,
-  `high`, `med` (default) or `low`. Priority is not a cascade level, so the
-  board control stays available without a scoped project: with none chosen it
-  asks which project inside its own popover, leaving the board filters alone.
-  Detail and new-task dialogs expose the same project-level write as a
-  horizontal segmented control beside the task fields. Cards inherit the
-  project's color and a non-default priority pill. Priority is human context
-  for attention, never a column, agent assignment or automatic ordering rule.
+- **Task priority is task metadata, not scope.** A task may carry a
+  `priority:` line in its own metadata: `critical`, `high`, `med` (default)
+  or `low`. Those are the only four values; priority is independent of
+  machine, workspace and project. The board's Priority control is therefore
+  a filter over cards, never a hidden project picker or a write action. Writes
+  happen only where a concrete task exists: detail writes immediately, while
+  the new-task form carries the choice into the task block it creates. Cards
+  use the task's color and a non-default priority pill. Priority is human
+  context for attention, never a column, agent assignment or automatic
+  ordering rule. The short-lived top-level project `priority:` line remains
+  readable as a legacy fallback for old files, but nothing writes it now.
 - **Dialogs draw their own chrome.** Every overlay opens with `frame: "none"`
   and the root element carries the background, rounding and border. The
   platform frame composited its square background past its own rounded
