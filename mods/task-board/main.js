@@ -381,7 +381,8 @@ export default class TaskBoard extends View {
     if (r.kind === "dead") {
       const near = this.closestLive(machine, root);
       if (!near) {
-        return h_flex().flex_1().min_w(0).gap(5).items_center().text_size(11).text_color(t.dim)
+        return h_flex().flex_1().min_w(0).gap(5).items_center().text_size(10.5).text_color(t.dim)
+          .bg(t.raised).rounded(5).px(6).h(20)
           .child(div().flex_none().size(6).rounded_full().bg(t.dim))
           .child(div().truncate().child(`${r.ref} · ended`));
       }
@@ -390,7 +391,8 @@ export default class TaskBoard extends View {
       const what = near.kind === "agent"
         ? (near.agent.pane_name || near.agent.title || near.agent.program?.name || short)
         : (near.term.name || short);
-      return h_flex().flex_1().min_w(0).gap(5).items_center().text_size(11).text_color(t.dim).cursor_pointer()
+      return h_flex().flex_1().min_w(0).gap(5).items_center().text_size(10.5).text_color(t.dim).cursor_pointer()
+        .bg(t.raised).rounded(5).px(6).h(20)
         .hover((x) => x.text_color(t.foreground))
         .tooltip(`${r.ref} ended — nearest live ${near.kind} in this project: ${what}. Click to focus.`)
         .on_click((_e, cx) => {
@@ -403,16 +405,18 @@ export default class TaskBoard extends View {
     if (r.kind === "agent") {
       const a = r.agent;
       const label = a.pane_name || a.title || a.program?.name || a.address;
-      return h_flex().flex_1().min_w(0).gap(5).items_center().text_size(11).cursor_pointer()
-        .text_color(t[a.status] ?? t.muted)
+      return h_flex().flex_1().min_w(0).gap(5).items_center().text_size(10.5).cursor_pointer()
+        .bg(t.raised).rounded(5).px(6).h(20)
+        .text_color(t.muted)
         .hover((s) => s.text_color(t.foreground))
-        .tooltip(`Focus ${label}`)
+        .tooltip(`Focus ${label} · ${a.status}`)
         .on_click((_e, cx) => { cx.stop_propagation(); run("agent.focus", { terminal: a.address }); })
         .child(div().flex_none().size(6).rounded_full().bg(t[a.status] ?? t.dim))
         .child(div().truncate().child(label.replace(/^[^\p{L}\p{N}]+/u, "").slice(0, 60)));
     }
     const k = r.term;
-    return h_flex().flex_1().min_w(0).gap(5).items_center().text_size(11).cursor_pointer().text_color(t.muted)
+    return h_flex().flex_1().min_w(0).gap(5).items_center().text_size(10.5).cursor_pointer().text_color(t.muted)
+      .bg(t.raised).rounded(5).px(6).h(20)
       .hover((s) => s.text_color(t.foreground))
       .tooltip(`Peek ${k.name || k.address}`)
       .on_click((_e, cx) => { cx.stop_propagation(); run("terminal.peek", { terminal: k.address }); })
@@ -443,15 +447,25 @@ export default class TaskBoard extends View {
   }
 
 
+  // Status as a tinted pill, not bare colored text: the tint carries the
+  // meaning while the row around it stays calm. Alpha-hex suffix, same trick
+  // the shipped changes mod uses for diff line backgrounds.
+  statusPill(t, label, color, tip) {
+    return h_flex().flex_none().h(20).px(7).rounded_full().items_center()
+      .text_size(10.5).text_color(color).bg(color + "1F")
+      .when(Boolean(tip), (el) => el.tooltip(tip))
+      .child(label);
+  }
+
   // One shape for every small action on a card. Bare colored text read as
   // noise; a quiet bordered chip reads as a control. Color is reserved for
   // status, not actions — the single exception is destructive/urgent context
   // passed explicitly.
   actChip(t, label, tip, fn) {
-    return h_flex().flex_none().h(20).px(6).rounded(5).items_center().cursor_pointer()
-      .text_size(10.5).text_color(t.muted)
+    return h_flex().flex_none().h(22).px(8).rounded(6).items_center().cursor_pointer()
+      .text_size(10.5).text_color(t.muted).bg(t.canvas)
       .border(1).border_color(t.border)
-      .hover((x) => x.bg(t.hover).text_color(t.foreground))
+      .hover((x) => x.bg(t.hover).text_color(t.foreground).border_color(t.dim))
       .tooltip(tip)
       .on_click(fn)
       .child(label);
@@ -520,23 +534,23 @@ export default class TaskBoard extends View {
           .border(1).border_color(t.border).rounded(4).px(5).py(1).tooltip(badge).child(badge)))
         .when(Boolean(chip), (el) => el.child(chip))
         .when(task.subs.length > 0, (el) => el.child(
-          div().flex_none().text_size(11).text_color(subsDone === task.subs.length ? t.done : t.dim)
+          h_flex().flex_none().h(20).px(6).rounded(5).items_center().bg(t.raised)
+            .text_size(10.5).text_color(subsDone === task.subs.length ? t.done : t.dim)
             .child(`☑ ${subsDone}/${task.subs.length}`)))
-        .when(orphaned, (el) => el.child(div().flex_none().text_size(11).text_color(t.blocked).child("needs you")))
+        .when(orphaned, (el) => el.child(this.statusPill(t, "needs you", t.blocked, "The agent that owned this task is gone")))
         .when(!orphaned && (colName === "Doing" || colName === "Blocked") && agentRes?.kind === "agent"
           && (agentRes.agent.status === "idle" || agentRes.agent.status === "done"),
-          (el) => el.child(div().flex_none().text_size(11).text_color(t.dim)
-            .tooltip("The agent is alive but between turns — normal mid-task; worth a look if it stays quiet")
-            .child("paused"))))
+          (el) => el.child(this.statusPill(t, "paused", t.dim,
+            "The agent is alive but between turns — normal mid-task; worth a look if it stays quiet"))))
       .when(Boolean(nudge) || (orphaned && task.subs.length > 0 && subsDone === task.subs.length)
         || (!orphaned && (colName === "Doing" || colName === "Blocked") && agentRes?.kind === "agent" && agentRes.agent.status === "blocked")
         || Boolean(actionBtn),
         (el) => el.child(h_flex().gap(6).items_center().flex_wrap()
           .when(!orphaned && (colName === "Doing" || colName === "Blocked") && agentRes?.kind === "agent"
             && agentRes.agent.status === "blocked",
-            (el2) => el2.child(h_flex().flex_none().h(20).px(6).rounded(5).items_center().cursor_pointer()
-              .text_size(10.5).text_color(t.blocked).border(1).border_color(t.blocked)
-              .hover((x) => x.bg(t.hover))
+            (el2) => el2.child(h_flex().flex_none().h(22).px(8).rounded_full().items_center().cursor_pointer()
+              .text_size(10.5).text_color(t.blocked).bg(t.blocked + "1F").border(1).border_color(t.blocked)
+              .hover((x) => x.bg(t.blocked + "33"))
               .tooltip(`Agent is waiting for an answer in its terminal — click to jump there`)
               .on_click((_e, cx) => { cx.stop_propagation(); run("agent.focus", { terminal: agentRes.agent.address }); })
               .child("input needed →")))
@@ -559,7 +573,7 @@ export default class TaskBoard extends View {
       .child(h_flex().px(4).h(24).gap(7).flex_none().items_center()
         .child(div().size(8).rounded_full().bg(color))
         .child(div().font_semibold().text_color(t.foreground).child(col.name))
-        .child(div().text_color(t.dim).text_size(11.5).child(String(col.tasks.length))))
+        .child(div().px(5).py(1).rounded(4).bg(t.raised).text_color(t.dim).text_size(10).child(String(col.tasks.length))))
       .child(v_flex().flex_1().min_h(0).gap(6).px(2).overflow_y_scrollbar().mode("hover")
         .children((() => {
           // Render cost is bounded by a 50ms frame budget in the shell — a column
