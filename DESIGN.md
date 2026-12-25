@@ -144,6 +144,32 @@ in the assignment itself.
   moments there is no agent to ask. Both land in the same place, both are
   read by both.
 
+## External references are loose links
+
+A task may point at an item in another system — a Monday item, a Linear
+issue, a ClickUp task, a GitHub issue — but the link is a *reference*, never
+a hard coupling. One external item can be referenced by many local tasks
+(the item is the business-level story; the tasks here are the operational
+slices), and one task can reference several items. Nothing about the
+reference constrains either side: a local task moving to Done says nothing
+about the external item's state, because its sibling tasks may still be
+open, and the external item's lifecycle is owned by the people in that
+system.
+
+This is a deliberate rejection of status mirroring. Mirroring needs a
+roll-up rule across the siblings, conflict resolution for concurrent edits,
+credentials, retry semantics — an integration engine — and it would still be
+wrong often enough to need constant correction. The value is in the
+navigation and the context: click through, read the item, come back. If a
+deeper integration is ever built it is an opt-in bridge with explicit field
+ownership and previews before any write, designed as its own project — the
+board itself stays file-first and provider-agnostic.
+
+First step (read-only): surface links already present in a task's `ref:`
+metadata or notes as clickable http(s) links in the detail dialog. No schema
+change, no provider-specific URL guessing from bare ids like `monday-123` —
+a reference is a URL or it is just text.
+
 ## 11. Deferred and rejected
 
 Deferred (revisit with real usage): stop button for running agents, agent
@@ -164,12 +190,51 @@ invisible exactly when compliance fails, and compliance is the thing this
 whole system learned not to trust. Creation is the human's intention, so the
 human-write path is the right writer; the agent adopts and keeps current.
 
-Column honesty at creation time: spawning a fresh session lands the task in
-Doing (work starts now — true). Assigning to a live agent lands it in Next
-with their agent id (they are busy with something — also true); their own
-instructions move it to Doing when they pick it up. The file never claims
-work is underway before it is.
+Column honesty at creation time: a new session's task is first captured in
+Next without an agent id. Only then does the board spawn the session, whose
+prompt tells it to move the task into Doing and record its own terminal id and
+started time as it begins work. The id is not known until the spawn returns;
+writing Doing first or spawning first would claim work that has not started or
+leave a running agent with no file record. A failed spawn leaves the task in
+Next, ready for retry or for a later start from its card. Assigning to a live
+agent also lands in Next with their id (they may be busy); they move it to
+Doing when they pick it up.
 
-Retries never duplicate: once the write succeeds the submit path only resends
-the message. The prompt is auto-drafted from title and notes but regenerates
-only until the user edits it — from then on their words win.
+Retries never duplicate the task: once the write succeeds, a retry only
+re-sends the message or re-attempts the spawn. If a spawn response is
+ambiguous, the UI asks the user to check live agents before retrying, since
+a second session might otherwise start. The task's title, notes, project and
+target cannot change in the same dialog after the write; close and reopen to
+start another task. The prompt is auto-drafted from title and notes but
+regenerates only until the user edits it — from then on their words win.
+
+**Implementation status (2026-12-25): the code does not match this section
+yet.** `submitNewTask` in `mods/task-board/main.js` still spawns first and
+writes after — a write failure leaves a running agent with no file record.
+The intended change, for whoever implements it:
+
+1. For target "new": `createTaskInFile({col: "Next", title, notes})` — no
+   agent, no started — BEFORE `spawnTaskAgent`. Write failure → show error,
+   never spawn. Spawn failure after the write → error says the task is saved
+   in Next and retry only re-spawns.
+2. Record the written payload (`machine/root/title/notes/target`) in
+   `this.ntWritten`; if the user edits any of those after the write, refuse
+   with "close and reopen" rather than duplicating the task. The
+   live-agent branch keeps the same guard (it already writes first).
+3. Wrap the spawn call: a thrown/ambiguous result means the agent may exist —
+   tell the user to check live agents before retrying instead of silently
+   encouraging a double spawn.
+4. The generated prompt for a new session must match the flow: "created
+   under ## Next … move it to ## Doing with started: now and agent: your
+   terminal id ($HC_TERMINAL_ID)" — the agent performs the adoption, the
+   file never claims work before it starts.
+5. Dialog copy follows: the chip tooltip reads "Save the task in Next first,
+   then spawn an agent to pick it up".
+
+Verified acceptance harness (node, extracting `submitNewTask` from the mod):
+write-before-spawn ordering; no spawn after write failure; retry after spawn
+failure spawns again WITHOUT a second write; editing fields after the write
+is refused; the live-agent flow is unchanged (write → `hc send`). Also
+`node --check` and `herdr-app check`. One deliberate behavior change: the
+card of a freshly dispatched task sits in Next for the seconds the agent
+takes to boot and adopt it — that is the honest state, per this section.
