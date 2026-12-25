@@ -816,14 +816,19 @@ export default class TaskBoard extends View {
   column(t, col, now) {
     const color = t[COLORS[col.name]] ?? t.dim;
     const scrollId = `tb-col-${this.instanceId}-${col.name}`;
-    return v_flex().flex_1().max_w(420).min_w(0).min_h(0).gap(4).rounded(10).bg(t.canvas).border(1).border_color(t.border).p(6)
+    const lane = 16;
+    return v_flex().flex_1().max_w(420).min_w(0).min_h(0).gap(4).rounded(10).bg(t.canvas).border(1).border_color(t.border).py(6).pl(12).pr(0)
       .child(h_flex().px(4).h(24).gap(7).flex_none().items_center()
         .child(div().size(8).rounded_full().bg(color))
         .child(div().font_semibold().text_color(t.foreground).child(col.name))
         .child(div().px(5).py(1).rounded(4).bg(t.raised).text_color(t.dim).text_size(10).child(String(col.tasks.length))))
       .child(h_flex().w_full().flex_1().min_w(0).min_h(0).items_stretch()
+        // gpui's scrollbar wants a 16px lane. Split the matching left inset
+        // between the column padding and this spacer so cards stay centered
+        // without giving up any of their original width.
+        .child(div().flex_none().w(4).h_full())
         .child(v_flex().id(scrollId).flex_1().min_w(0).h_full().overflow_y_scroll()
-          .child(v_flex().w_full().min_w(0).items_stretch().gap(6).px(2)
+          .child(v_flex().w_full().min_w(0).items_stretch().gap(6)
             .children((() => {
               // Render cost is bounded by a 50ms frame budget in the shell — a column
               // that renders every card it has (Done grows forever) eventually
@@ -849,7 +854,7 @@ export default class TaskBoard extends View {
                   cx.notify();
                 })
                 .child(`＋ ${col.tasks.length - 15} more — click to show all`)))))
-        .child(div().relative().flex_none().w(16).h_full()
+        .child(div().relative().flex_none().w(lane).h_full()
           .child(Scrollbar.vertical(scrollId).mode("hover").viewport_from_layout().absolute().inset_0())));
   }
 
