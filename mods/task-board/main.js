@@ -325,14 +325,20 @@ export default class TaskBoard extends View {
   // Resolve `agent:` against live agents/terminals. Bare ids are core-local to
   // the machine the file lives on: a bare `t6` in a macmini project's file
   // means `macmini/t6` ONLY — never a same-named terminal on another machine.
+  // Fleet data is cached per render pass in this._fleet: every card resolves
+  // its agent, and each agents()/terminals() call re-serializes the whole
+  // fleet across the host boundary. Uncached that is fleet-size × card-count
+  // host calls inside a 50ms frame budget — the multiplicative growth that
+  // keeps tipping this view into "interrupted" as the fleet grows.
   resolveAgent(ref, machine) {
     if (!ref) return null;
     const want = ref.trim();
     const target = want.includes("/") ? want : machine ? `${machine}/${want}` : want;
-    const agent = agents().find((a) => a.address === target);
+    const f = this._fleet;
+    const agent = f ? f.agentsByAddr.get(target) : agents().find((a) => a.address === target);
     if (agent) return { kind: "agent", agent };
-    const term = terminals().find((k) => k.address === target && k.state === "live");
-    if (term) return { kind: "terminal", term };
+    const term = f ? f.termsByAddr.get(target) : terminals().find((k) => k.address === target && k.state === "live");
+    if (term && term.state === "live") return { kind: "terminal", term };
     return { kind: "dead", ref: want };
   }
 
@@ -343,19 +349,20 @@ export default class TaskBoard extends View {
   // not a claim that the live agent owns the task.
   closestLive(machine, root) {
     if (!root) return null;
-    const spaceMachine = new Map(spaces().map((sp) => [sp.id, sp.machine ?? null]));
-    const paneCwd = new Map(panes().map((pn) => [pn.pane, pn.cwd]));
+    const f = this._fleet;
+    const spaceMachine = new Map((f ? f.spacesList : spaces()).map((sp) => [sp.id, sp.machine ?? null]));
+    const paneCwd = new Map((f ? f.panesList : panes()).map((pn) => [pn.pane, pn.cwd]));
     const inProject = (cwd) => cwd && (cwd === root || cwd.startsWith(root + "/"));
     const cands = [];
-    for (const a of agents()) {
+    for (const a of (f ? f.agentsList : agents())) {
       if ((spaceMachine.get(a.space) ?? null) !== (machine ?? null)) continue;
       if (!inProject(paneCwd.get(a.pane))) continue;
       cands.push({ kind: "agent", agent: a, recency: a.since ?? 0 });
     }
     if (!cands.length) {
-      for (const pn of panes()) {
+      for (const pn of (f ? f.panesList : panes())) {
         if (!pn.terminal || !inProject(pn.cwd)) continue;
-        const k = terminals().find((x) => x.address === pn.terminal && x.state === "live");
+        const k = (f ? f.termsList : terminals()).find((x) => x.address === pn.terminal && x.state === "live");
         if (!k) continue;
         const km = spaceMachine.get(pn.space ?? "") ?? null;
         // panes of this machine only — match loosely when space mapping is unknown
@@ -374,7 +381,7 @@ export default class TaskBoard extends View {
     if (r.kind === "dead") {
       const near = this.closestLive(machine, root);
       if (!near) {
-        return h_flex().flex_1().min_w(0).gap(5).items_center().text_size(10.5).text_color(t.dim)
+        return h_flex().flex_1().min_w(0).gap(5).items_center().text_size(11).text_color(t.dim)
           .child(div().flex_none().size(6).rounded_full().bg(t.dim))
           .child(div().truncate().child(`${r.ref} · ended`));
       }
@@ -383,7 +390,7 @@ export default class TaskBoard extends View {
       const what = near.kind === "agent"
         ? (near.agent.pane_name || near.agent.title || near.agent.program?.name || short)
         : (near.term.name || short);
-      return h_flex().flex_1().min_w(0).gap(5).items_center().text_size(10.5).text_color(t.dim).cursor_pointer()
+      return h_flex().flex_1().min_w(0).gap(5).items_center().text_size(11).text_color(t.dim).cursor_pointer()
         .hover((x) => x.text_color(t.foreground))
         .tooltip(`${r.ref} ended — nearest live ${near.kind} in this project: ${what}. Click to focus.`)
         .on_click((_e, cx) => {
@@ -396,7 +403,7 @@ export default class TaskBoard extends View {
     if (r.kind === "agent") {
       const a = r.agent;
       const label = a.pane_name || a.title || a.program?.name || a.address;
-      return h_flex().flex_1().min_w(0).gap(5).items_center().text_size(10.5).cursor_pointer()
+      return h_flex().flex_1().min_w(0).gap(5).items_center().text_size(11).cursor_pointer()
         .text_color(t[a.status] ?? t.muted)
         .hover((s) => s.text_color(t.foreground))
         .tooltip(`Focus ${label}`)
@@ -405,7 +412,7 @@ export default class TaskBoard extends View {
         .child(div().truncate().child(label.replace(/^[^\p{L}\p{N}]+/u, "").slice(0, 60)));
     }
     const k = r.term;
-    return h_flex().flex_1().min_w(0).gap(5).items_center().text_size(10.5).cursor_pointer().text_color(t.muted)
+    return h_flex().flex_1().min_w(0).gap(5).items_center().text_size(11).cursor_pointer().text_color(t.muted)
       .hover((s) => s.text_color(t.foreground))
       .tooltip(`Peek ${k.name || k.address}`)
       .on_click((_e, cx) => { cx.stop_propagation(); run("terminal.peek", { terminal: k.address }); })
@@ -419,7 +426,7 @@ export default class TaskBoard extends View {
     const eta = parseTs(task.meta.eta);
     const done = parseTs(task.meta.done);
     if (colName === "Done" || colName === "Cancelled") {
-      if (started && done) bits.push({ text: `took ${age(done - started)}`, color: t.done });
+      if (started && done) bits.push({ text: `took ${age(done - started)}`, color: t.dim });
       if (done) bits.push({ text: `done ${age(now - done)} ago`, color: t.dim });
     } else {
       if (started) bits.push({ text: `started ${age(now - started)} ago`, color: t.dim });
@@ -431,8 +438,23 @@ export default class TaskBoard extends View {
       }
     }
     if (!bits.length) return null;
-    return h_flex().gap(8).text_size(10.5)
+    return h_flex().gap(8).text_size(11)
       .children(bits.map((b) => div().text_color(b.color).child(b.text)));
+  }
+
+
+  // One shape for every small action on a card. Bare colored text read as
+  // noise; a quiet bordered chip reads as a control. Color is reserved for
+  // status, not actions — the single exception is destructive/urgent context
+  // passed explicitly.
+  actChip(t, label, tip, fn) {
+    return h_flex().flex_none().h(20).px(6).rounded(5).items_center().cursor_pointer()
+      .text_size(10.5).text_color(t.muted)
+      .border(1).border_color(t.border)
+      .hover((x) => x.bg(t.hover).text_color(t.foreground))
+      .tooltip(tip)
+      .on_click(fn)
+      .child(label);
   }
 
   card(t, task, colName, now, badge, machine, root, spaceId) {
@@ -451,21 +473,17 @@ export default class TaskBoard extends View {
         const addr = r.kind === "agent" ? r.agent.address : r.term.address;
         const nkey = `${addr}|${task.title}`;
         const nudged = this.nudged?.[nkey] && now - this.nudged[nkey] < 15000;
-        nudge = div().flex_none().text_size(10).cursor_pointer()
-          .text_color(nudged ? t.done : t.blocked)
-          .hover((x) => x.text_color(t.foreground))
-          .tooltip(nudged ? "Nudged" : `Ask ${addr} to re-estimate (sends a message)`)
-          .on_click((_e, cx) => {
+        nudge = nudged
+          ? div().flex_none().text_size(11).text_color(t.dim).child("nudged ✓")
+          : this.actChip(t, "nudge ↻", `Ask ${addr} to re-estimate (sends a message)`, (_e, cx) => {
             cx.stop_propagation();
-            if (nudged) return;
             cx.spawn(async (cx) => {
               await hc(["send", addr, `The task "${task.title}" you are tracking in .tasks.md is past its eta. Re-estimate it: update the eta: line in .tasks.md, or move the task if it is blocked or done.`]);
               if (!this.nudged) this.nudged = {};
               this.nudged[nkey] = Date.now();
               cx.notify();
             });
-          })
-          .child(nudged ? "nudged ✓" : "nudge ↻");
+          });
       }
     }
     // Start/orphan actions: Next/Backlog offers a start; a non-Done task whose
@@ -478,17 +496,14 @@ export default class TaskBoard extends View {
     let actionBtn = null;
     if (canStart || orphaned) {
       const mode = canStart ? "start" : "restart";
-      actionBtn = div().flex_none().text_size(10).cursor_pointer()
-        .text_color(canStart ? t.done : t.blocked)
-        .hover((x) => x.text_color(t.foreground))
-        .tooltip(canStart ? "Start this task: review the prompt, spawn an agent" : "The agent ended — restart with a new one")
-        .on_click((e, cx) => {
+      actionBtn = this.actChip(t, canStart ? "▶ start" : "⟳ restart",
+        canStart ? "Start this task: review the prompt, spawn an agent" : "The agent ended — restart with a new one",
+        (e, cx) => {
           cx.stop_propagation();
           this.openDetail(task, colName, machine, badge, root, spaceId, mode);
-        })
-        .child(canStart ? "▶ start" : "⟳ restart");
+        });
     }
-    return v_flex().px(10).py(8).gap(5).rounded(8).flex_none()
+    return v_flex().px(12).py(9).gap(6).rounded(10).flex_none()
       .bg(t.canvas).border(1).border_color(t.border).cursor_pointer()
       .hover((x) => x.border_color(t.dim))
       .on_click(() => this.openDetail(task, colName, machine, badge, root, spaceId))
@@ -497,40 +512,45 @@ export default class TaskBoard extends View {
         .child(div().flex_1().min_w(0).font_medium().text_color(t.foreground).child(task.title))
         .child(this.cardCopy(t, task, machine, badge)))
       .when(Boolean(timing), (el) => el.child(timing))
+      // Status row: read-only facts about the task. Actions live on their own
+      // row below — mixing the two overflowed narrow columns and clipped
+      // controls mid-label, which read as broken rather than dense.
       .child(h_flex().gap(8).items_center()
-        .when(Boolean(badge), (el) => el.child(div().flex_none().max_w(90).truncate().text_size(9.5).text_color(t.dim)
-          .border(1).border_color(t.border).rounded(4).px(4).py(1).tooltip(badge).child(badge)))
+        .when(Boolean(badge), (el) => el.child(div().flex_none().max_w(110).truncate().text_size(10).text_color(t.muted)
+          .border(1).border_color(t.border).rounded(4).px(5).py(1).tooltip(badge).child(badge)))
         .when(Boolean(chip), (el) => el.child(chip))
         .when(task.subs.length > 0, (el) => el.child(
-          div().flex_none().text_size(10.5).text_color(subsDone === task.subs.length ? t.done : t.dim)
+          div().flex_none().text_size(11).text_color(subsDone === task.subs.length ? t.done : t.dim)
             .child(`☑ ${subsDone}/${task.subs.length}`)))
-        .when(Boolean(nudge), (el) => el.child(nudge))
-        .when(orphaned, (el) => el.child(div().flex_none().text_size(10).text_color(t.blocked).child("needs you")))
-        .when(orphaned && task.subs.length > 0 && subsDone === task.subs.length, (el) => el.child(
-          div().flex_none().text_size(10).cursor_pointer().text_color(t.done)
-            .hover((x) => x.text_color(t.foreground))
-            .tooltip("Every subtask is ticked and the agent is gone — likely finished without updating the file. Move to Done.")
-            .on_click((_e, cx) => {
-              cx.stop_propagation();
-              cx.spawn(async (cx) => {
-                await this.moveTask({ title: task.title, machine, root, col: colName }, "Done");
-                cx.notify();
-              });
-            })
-            .child("✓ done?")))
-        .when(!orphaned && (colName === "Doing" || colName === "Blocked") && agentRes?.kind === "agent"
-          && agentRes.agent.status === "blocked",
-          (el) => el.child(div().flex_none().text_size(10).cursor_pointer().text_color(t.blocked)
-            .hover((x) => x.text_color(t.foreground))
-            .tooltip(`Agent is waiting for an answer in its terminal — click to jump there`)
-            .on_click((_e, cx) => { cx.stop_propagation(); run("agent.focus", { terminal: agentRes.agent.address }); })
-            .child("input needed →")))
+        .when(orphaned, (el) => el.child(div().flex_none().text_size(11).text_color(t.blocked).child("needs you")))
         .when(!orphaned && (colName === "Doing" || colName === "Blocked") && agentRes?.kind === "agent"
           && (agentRes.agent.status === "idle" || agentRes.agent.status === "done"),
-          (el) => el.child(div().flex_none().text_size(10).text_color(t.dim)
+          (el) => el.child(div().flex_none().text_size(11).text_color(t.dim)
             .tooltip("The agent is alive but between turns — normal mid-task; worth a look if it stays quiet")
-            .child("paused")))
-        .when(Boolean(actionBtn), (el) => el.child(actionBtn)));
+            .child("paused"))))
+      .when(Boolean(nudge) || (orphaned && task.subs.length > 0 && subsDone === task.subs.length)
+        || (!orphaned && (colName === "Doing" || colName === "Blocked") && agentRes?.kind === "agent" && agentRes.agent.status === "blocked")
+        || Boolean(actionBtn),
+        (el) => el.child(h_flex().gap(6).items_center().flex_wrap()
+          .when(!orphaned && (colName === "Doing" || colName === "Blocked") && agentRes?.kind === "agent"
+            && agentRes.agent.status === "blocked",
+            (el2) => el2.child(h_flex().flex_none().h(20).px(6).rounded(5).items_center().cursor_pointer()
+              .text_size(10.5).text_color(t.blocked).border(1).border_color(t.blocked)
+              .hover((x) => x.bg(t.hover))
+              .tooltip(`Agent is waiting for an answer in its terminal — click to jump there`)
+              .on_click((_e, cx) => { cx.stop_propagation(); run("agent.focus", { terminal: agentRes.agent.address }); })
+              .child("input needed →")))
+          .when(Boolean(actionBtn), (el2) => el2.child(actionBtn))
+          .when(Boolean(nudge), (el2) => el2.child(nudge))
+          .when(orphaned && task.subs.length > 0 && subsDone === task.subs.length, (el2) => el2.child(
+            this.actChip(t, "✓ done?", "Every subtask is ticked and the agent is gone — likely finished without updating the file. Move to Done.",
+              (_e, cx) => {
+                cx.stop_propagation();
+                cx.spawn(async (cx) => {
+                  await this.moveTask({ title: task.title, machine, root, col: colName }, "Done");
+                  cx.notify();
+                });
+              })))))
   }
 
   column(t, col, now) {
@@ -791,7 +811,7 @@ export default class TaskBoard extends View {
   cardCopy(t, task, machine, badge) {
     const key = `card|${machine}|${badge ?? ""}|${task.title}`;
     const copied = this.copiedAt?.[key] && Date.now() - this.copiedAt[key] < 4000;
-    return div().flex_none().text_size(10).cursor_pointer()
+    return div().flex_none().text_size(11).cursor_pointer()
       .text_color(copied ? t.done : t.dim)
       .hover((x) => x.text_color(t.foreground))
       .tooltip(copied ? "Copied" : "Copy title — click the card for more")
@@ -1716,6 +1736,14 @@ export default class TaskBoard extends View {
 
   render(cx) {
     const t = theme();
+    {
+      const ag = agents(), tm = terminals(), pn = panes(), sp = spaces();
+      this._fleet = {
+        agentsList: ag, termsList: tm, panesList: pn, spacesList: sp,
+        agentsByAddr: new Map(ag.map((a) => [a.address, a])),
+        termsByAddr: new Map(tm.map((k) => [k.address, k])),
+      };
+    }
     const d = props()?.detail;
     if (d) return this.detailView(t, d);
     const nt = props()?.newTask;
@@ -1791,14 +1819,14 @@ export default class TaskBoard extends View {
         const chip = (x) => {
           const key = `${x.machine}|${x.root}`;
           const on = filter === key;
-          return h_flex().id(`filter-${x.name}`).h(22).px(7).rounded(6).flex_none().items_center().cursor_pointer()
+          return h_flex().id(`filter-${x.name}`).h(22).px(8).rounded(6).flex_none().items_center().cursor_pointer()
             .text_size(11).when(on, (el) => el.bg(t.selected)).text_color(on ? t.foreground : t.muted)
             .hover((y) => y.bg(t.hover)).tooltip(x.root).on_click((e, cx) => pickFilter(key, cx))
             .child(x.name);
         };
         const out = [];
         for (const g of groups) {
-          if (g.space) out.push(div().flex_none().text_size(9.5).text_color(t.dim)
+          if (g.space) out.push(div().flex_none().text_size(10).text_color(t.dim)
             .child(`${g.space}${g.machine ? ` ${g.machine}` : ""}`));
           for (const x of g.items) out.push(chip(x));
         }
@@ -1808,7 +1836,7 @@ export default class TaskBoard extends View {
     // Untracked projects, each with a one-click install.
     const untrackedRowEl = untracked.length > 0
       ? h_flex().px(4).min_h(24).flex_none().items_center().gap(6).overflow_x_scroll()
-          .child(div().text_size(10.5).text_color(t.dim).flex_none().child("not tracked:"))
+          .child(div().text_size(11).text_color(t.dim).flex_none().child("not tracked:"))
           .children(untracked.map((info) => this.untrackedRow(t, info)))
       : null;
 
