@@ -1,5 +1,5 @@
 import { View, div } from "gpui-kit";
-import { h_flex, v_flex, Textarea, TextareaState, Input, InputState, Scrollbar } from "gpui-base";
+import { h_flex, v_flex, Textarea, TextareaState, Input, InputState, Scrollbar, Popover } from "gpui-base";
 import { agents, terminals, panes, spaces, run, theme, checking, window, readTextFile, writeTextFile, exec, appHome, home, hc, props, openOverlay, closeOverlay, layout } from "herdr";
 
 // TaskBoard: renders every project's `.tasks.md` as an aggregated kanban.
@@ -653,6 +653,35 @@ export default class TaskBoard extends View {
               })))))
   }
 
+  // One cascading dropdown: a Popover whose trigger shows the current pick and
+  // whose panel lists the options of one level. Controlled — the board holds
+  // the open state so picking an option can close it, which the uncontrolled
+  // popover would not do on an inside press.
+  filterDD(t, kind, currentLabel, active, items, pick) {
+    const open = this.openDD === kind;
+    const trigger = h_flex().h(24).px(9).rounded(6).flex_none().items_center().gap(5).cursor_pointer()
+      .text_size(11).text_color(active ? t.foreground : t.muted)
+      .border(1).border_color(open ? t.accent : t.border)
+      .when(active, (el) => el.bg(t.selected))
+      .hover((x) => x.bg(t.hover))
+      .child(div().flex_none().max_w(140).truncate().child(currentLabel))
+      .child(div().flex_none().text_size(8).text_color(t.dim).child("▾"));
+    const panel = v_flex().w(230).max_h(300).overflow_y_scroll().p(4).gap(1)
+      .bg(t.raised).border(1).border_color(t.border).rounded(8)
+      .children(items.map((it) => h_flex().h(24).px(8).rounded(5).flex_none().items_center().gap(6).cursor_pointer()
+        .text_size(11).text_color(it.on ? t.foreground : t.muted)
+        .when(it.on, (el) => el.bg(t.selected))
+        .hover((x) => x.bg(t.hover))
+        .on_click((_e, cx) => { cx.stop_propagation(); pick(it.key); this.openDD = null; cx.notify(); })
+        .child(div().flex_1().min_w(0).truncate().child(it.label))
+        .when(Boolean(it.hint), (el) => el.child(div().flex_none().text_size(10).text_color(t.dim).child(it.hint)))));
+    return Popover.new(`fdd-${kind}`)
+      .open(open)
+      .on_open_change((o, cx) => { this.openDD = o ? kind : null; cx.notify(); })
+      .trigger(trigger)
+      .content(panel);
+  }
+
   column(t, col, now) {
     const color = t[COLORS[col.name]] ?? t.dim;
     const scrollId = `tb-col-${this.instanceId}-${col.name}`;
@@ -956,6 +985,7 @@ export default class TaskBoard extends View {
     openSingletonOverlay(this, "history", {
       mod: "task-board",
       kind: "dialog",
+      frame: "none",
       width: 500,
       height: 0.6,
       props: { history: { entries } },
@@ -978,7 +1008,7 @@ export default class TaskBoard extends View {
       .hover((x) => x.bg(t.hover))
       .tooltip(tip)
       .on_click((e, cx) => { cx.stop_propagation(); fn(); this.ntRefreshPrompt(); cx.notify(); })
-      .child(label);
+      .child(div().max_w(220).truncate().child(label));
 
     const projPicks = this.ntProjects().map((x) => {
       const key = `${x.machine}|${x.root}`;
@@ -1005,41 +1035,47 @@ export default class TaskBoard extends View {
         ? "written into ## Next — no session started; use ▶ start on the card later"
         : `written into ## Next assigned to ${target.split("/").pop()}, then a message asks them to pick it up when free`;
 
-    return div().size_full().bg(t.background).p(14)
+    // Field label: capitalized, semibold — the dialog reads as a form, not a
+    // scratch pad. The hint stays small and dim beside it.
+    const label = (text, hint) => h_flex().flex_none().items_center().gap(6)
+      .child(div().text_size(11).font_semibold().text_color(t.muted).child(text))
+      .when(Boolean(hint), (el) => el.child(div().text_size(10).text_color(t.dim).child(hint)));
+
+    return div().size_full().bg(t.background).p(14).rounded(10).border(1).border_color(t.border)
       .when(Boolean(this.handle), (el) => el.track_focus(this.handle))
-      .child(v_flex().size_full().min_h(0).gap(9)
+      .child(v_flex().size_full().min_h(0).gap(10)
         .child(h_flex().flex_none().items_center().gap(8)
           .child(div().text_size(14).font_semibold().text_color(t.foreground).child("New task"))
           .child(div().flex_1())
           .child(h_flex().id("nt-close").h(22).px(8).rounded(6).flex_none().items_center().cursor_pointer()
             .text_size(11).text_color(t.muted).hover((x) => x.bg(t.hover))
             .on_click(close).child("✕")))
-        .child(v_flex().flex_none().gap(4)
-          .child(div().text_size(10.5).text_color(t.dim).child("title"))
-          .child(this.ntTitle
-            ? Input.new(this.ntTitle).h(28).px(8).rounded(6).border(1).border_color(t.border).bg(t.canvas).text_color(t.foreground)
-            : div()))
-        .child(v_flex().flex_none().gap(4)
-          .child(div().text_size(10.5).text_color(t.dim).child("project — the task file lives at its root"))
-          .child(chipRow(projPicks)))
-        .child(v_flex().flex_none().gap(4)
-          .child(div().text_size(10.5).text_color(t.dim).child("agent"))
-          .when(liveAgents.length === 0 && target !== "new" && target !== "none", (el) => el)
-          .child(div().flex_none().max_h(92).overflow_y_scroll()
-            .child(chipRow(targetPicks)))
-          .when(target !== "new" && liveAgents.length === 0, (el) => el.child(div().text_size(10).text_color(t.dim)
-            .child("no live agents in this project right now — spawn new or capture only"))))
-        .child(v_flex().flex_none().gap(4)
-          .child(div().text_size(10.5).text_color(t.dim).child("notes — written into the task for context (optional)"))
-          .child(this.ntNotes
-            ? Textarea.new(this.ntNotes).h(64).px(8).py(6).rounded(6).border(1).border_color(t.border).bg(t.canvas).text_color(t.foreground)
-            : div()))
-        .when(target !== "none", (el) => el.child(v_flex().flex_1().min_h(0).gap(4)
-          .child(div().flex_none().text_size(10.5).text_color(t.dim)
-            .child("prompt — auto-drafted from your title and notes; edit freely, your version wins"))
-          .child(this.ntPrompt
-            ? Textarea.new(this.ntPrompt).flex_1().min_h(0).px(8).py(6).rounded(6).border(1).border_color(t.border).bg(t.canvas).text_color(t.foreground)
-            : div())))
+        .child(h_flex().flex_1().min_h(0).gap(14).items_stretch()
+          .child(v_flex().w(264).flex_none().min_h(0).gap(12).overflow_y_scroll()
+            .child(v_flex().flex_none().gap(5)
+              .child(label("Project", "the task file lives at its root"))
+              .child(chipRow(projPicks)))
+            .child(v_flex().flex_none().gap(5)
+              .child(label("Agent"))
+              .child(chipRow(targetPicks))
+              .when(target !== "new" && liveAgents.length === 0, (el) => el.child(div().text_size(10).text_color(t.dim)
+                .child("no live agents in this project right now — spawn new or capture only")))))
+          .child(v_flex().flex_1().min_w(0).min_h(0).gap(10)
+            .child(v_flex().flex_none().gap(5)
+              .child(label("Title"))
+              .child(this.ntTitle
+                ? Input.new(this.ntTitle).h(28).px(8).rounded(6).border(1).border_color(t.border).bg(t.canvas).text_color(t.foreground)
+                : div()))
+            .child(v_flex().flex_none().gap(5)
+              .child(label("Notes", "written into the task for context — optional"))
+              .child(this.ntNotes
+                ? Textarea.new(this.ntNotes).h(64).px(8).py(6).rounded(6).border(1).border_color(t.border).bg(t.canvas).text_color(t.foreground)
+                : div()))
+            .when(target !== "none", (el) => el.child(v_flex().flex_1().min_h(0).gap(5)
+              .child(label("Prompt", "auto-drafted; edit freely — your version wins"))
+              .child(this.ntPrompt
+                ? Textarea.new(this.ntPrompt).flex_1().min_h(0).px(8).py(6).rounded(6).border(1).border_color(t.border).bg(t.canvas).text_color(t.foreground)
+                : div())))))
         .when(Boolean(err), (el) => el.child(div().flex_none().text_size(11).text_color(t.blocked).child(err)))
         .child(h_flex().flex_none().gap(8).items_center()
           .child(h_flex().id("nt-submit").h(26).px(12).rounded(6).flex_none().items_center().cursor_pointer()
@@ -1091,7 +1127,7 @@ export default class TaskBoard extends View {
           })
           .child(did ? "undone ✓" : "↩ undo")));
     });
-    return div().size_full().bg(t.background).p(14)
+    return div().size_full().bg(t.background).p(14).rounded(10).border(1).border_color(t.border)
       .child(v_flex().size_full().min_h(0).gap(8)
         .child(h_flex().flex_none().items_center().gap(8)
           .child(div().text_size(14).font_semibold().text_color(t.foreground).child("Recent changes"))
@@ -1114,6 +1150,7 @@ export default class TaskBoard extends View {
     openSingletonOverlay(this, "detail", {
       mod: "task-board",
       kind: "dialog",
+      frame: "none",
       width: 560,
       height: 0.65,
       props: {
@@ -1295,6 +1332,7 @@ export default class TaskBoard extends View {
     openSingletonOverlay(this, "newTask", {
       mod: "task-board",
       kind: "dialog",
+      frame: "none",
       width: 780,
       height: 0.88,
       props: { newTask: { projects, agents: agentsList, preferred } },
@@ -1505,7 +1543,7 @@ export default class TaskBoard extends View {
     const busy = this.spawnState === "busy";
     const err = typeof this.spawnState === "string" && this.spawnState.startsWith("error:") ? this.spawnState.slice(6) : null;
     const close = (e, cx) => { cx.stop_propagation(); closeOverlay(props().overlay); };
-    return v_flex().size_full().p(14).gap(10)
+    return v_flex().size_full().p(14).gap(10).bg(t.background).rounded(10).border(1).border_color(t.border)
       .when(Boolean(this.handle), (el) => el.track_focus(this.handle))
       .child(h_flex().gap(8).items_center().flex_none()
         .child(div().flex_1().min_w(0).text_size(15).font_semibold().text_color(t.foreground)
@@ -1645,7 +1683,7 @@ export default class TaskBoard extends View {
             .child(div().text_size(12).text_color(x.done ? t.dim : t.foreground).child(x.text))))));
     }
 
-    return v_flex().size_full().p(14).gap(10)
+    return v_flex().size_full().p(14).gap(10).bg(t.background).rounded(10).border(1).border_color(t.border)
       .when(Boolean(this.handle), (el) => el.track_focus(this.handle))
       .child(h_flex().gap(8).items_start().flex_none()
         .child(div().flex_1().min_w(0).text_size(15).font_semibold().text_color(t.foreground).child(d.title))
@@ -1775,6 +1813,7 @@ export default class TaskBoard extends View {
     openSingletonOverlay(this, "setup", {
       mod: "task-board",
       kind: "dialog",
+      frame: "none",
       width: 780,
       height: 0.78,
       props: { setup: { projects, untracked } },
@@ -1783,7 +1822,7 @@ export default class TaskBoard extends View {
 
   setupView(t) {
     const close = (e, cx) => { cx.stop_propagation(); closeOverlay(props().overlay); };
-    return div().size_full().bg(t.background).p(16)
+    return div().size_full().bg(t.background).p(16).rounded(10).border(1).border_color(t.border)
       .child(v_flex().size_full().min_h(0).gap(10)
         .child(h_flex().flex_none().items_center().gap(8)
           .child(div().text_size(15).font_semibold().text_color(t.foreground).child("Setup — getting projects onto this board"))
@@ -1901,11 +1940,30 @@ export default class TaskBoard extends View {
     const projects = snap.projects ?? [];
     const untracked = snap.untracked ?? [];
 
-    let filter = localStorage.getItem("taskboard.filter") ?? "all";
-    if (filter !== "all" && !projects.some((x) => `${x.machine}|${x.root}` === filter)) filter = "all";
-    const pickFilter = (key, cx) => {
-      localStorage.setItem("taskboard.filter", key);
-      cx.notify();
+    // Cascading scope filter: machine → workspace → project, persisted as one
+    // JSON object. Keys are machine-qualified so a picked workspace or project
+    // pins its machine implicitly; picking a coarser level resets the finer
+    // ones. The pre-dropdown single-project filter migrates into `p`.
+    const machKey = (x) => x.machine ?? "";
+    const projKey = (x) => `${machKey(x)}|${x.root}`;
+    const spaceKey = (x) => `${machKey(x)}|${x.spaceId ?? ""}`;
+    let fc = { m: null, s: null, p: null };
+    try { fc = { ...fc, ...JSON.parse(localStorage.getItem("taskboard.filter2") ?? "{}") }; } catch { }
+    const oldFilter = localStorage.getItem("taskboard.filter");
+    if (!localStorage.getItem("taskboard.filter2") && oldFilter && oldFilter !== "all") {
+      fc = { m: null, s: null, p: oldFilter };
+    }
+    localStorage.removeItem("taskboard.filter");
+    let fcDirty = !localStorage.getItem("taskboard.filter2");
+    if (fc.m !== null && !projects.some((x) => machKey(x) === fc.m)) { fc = { ...fc, m: null, s: null, p: null }; fcDirty = true; }
+    if (fc.s && !projects.some((x) => spaceKey(x) === fc.s)) { fc = { ...fc, s: null, p: null }; fcDirty = true; }
+    if (fc.p && !projects.some((x) => projKey(x) === fc.p)) { fc = { ...fc, p: null }; fcDirty = true; }
+    if (fcDirty) localStorage.setItem("taskboard.filter2", JSON.stringify(fc));
+    const pickCascade = (kind, key) => {
+      if (kind === "m") fc = { m: key, s: null, p: null };
+      else if (kind === "s") fc = { ...fc, s: key, p: null };
+      else fc = { ...fc, p: key };
+      localStorage.setItem("taskboard.filter2", JSON.stringify(fc));
     };
 
     const q = (this.searchInput?.value() ?? "").trim().toLowerCase();
@@ -1920,78 +1978,70 @@ export default class TaskBoard extends View {
         .child((projects.length ? `${projects.length} project${projects.length === 1 ? "" : "s"} · ${count} task${count === 1 ? "" : "s"}` : "watching all spaces")))
       .child(div().flex_1())
       .child(this.searchInput
-        ? Input.new(this.searchInput).flex_none().w(150).h(22).rounded(6).border(1).border_color(t.border).bg(t.canvas).px(4).text_color(t.foreground)
+        ? Input.new(this.searchInput).flex_none().w(170).h(24).rounded(6).border(1).border_color(t.border).bg(t.canvas).px(8).text_color(t.foreground)
         : div())
-      .when(Boolean(q), (el) => el.child(h_flex().id("search-clear").h(22).px(6).rounded(6).flex_none().items_center().cursor_pointer()
+      .when(Boolean(q), (el) => el.child(h_flex().id("search-clear").h(24).px(6).rounded(6).flex_none().items_center().cursor_pointer()
         .text_size(11).text_color(t.dim).hover((x) => x.bg(t.hover))
         .tooltip("Clear search")
         .on_click((_e, cx) => { this.searchInput?.set_value(""); cx.notify(); })
         .child("×")))
-      .child(h_flex().id("newtask-toggle").h(22).px(8).rounded(6).flex_none().items_center().cursor_pointer()
-        .text_size(11).text_color(t.muted)
+      .child(h_flex().id("newtask-toggle").h(24).px(9).rounded(6).flex_none().items_center().cursor_pointer()
+        .text_size(11).text_color(t.accent).border(1).border_color(t.border)
         .hover((x) => x.bg(t.hover))
         .tooltip("Create a task — capture it, or dispatch to a new or running agent")
         .on_click((_e, cx) => { cx.stop_propagation(); this.openNewTask(); })
         .child("＋ new task"))
-      .child(h_flex().id("history-toggle").h(22).px(8).rounded(6).flex_none().items_center().cursor_pointer()
-        .text_size(11).text_color(t.muted)
+      .child(h_flex().id("history-toggle").h(24).px(9).rounded(6).flex_none().items_center().cursor_pointer()
+        .text_size(11).text_color(t.muted).border(1).border_color(t.border)
         .hover((x) => x.bg(t.hover))
         .tooltip("Recent manual moves — with undo")
         .on_click((_e, cx) => { cx.stop_propagation(); this.openHistory(this.recentMoves(projects)); })
         .child("↺ history"))
-      .child(h_flex().id("help-toggle").h(22).px(8).rounded(6).flex_none().items_center().cursor_pointer()
-        .text_size(11).text_color(t.muted)
+      .child(h_flex().id("help-toggle").h(24).px(9).rounded(6).flex_none().items_center().cursor_pointer()
+        .text_size(11).text_color(t.muted).border(1).border_color(t.border)
         .hover((x) => x.bg(t.hover))
-        .tooltip("How projects get on this board")
+        .tooltip("How projects get on this board — and one-click install for untracked ones")
         .on_click((_e, cx) => { cx.stop_propagation(); this.openSetup(projects, untracked); })
-        .child("? setup"));
+        .child("⚙ setup"));
 
-    const chipRow = h_flex().px(4).min_h(26).flex_none().items_center().gap(6).overflow_x_scroll()
-      .child(h_flex().id("filter-all").h(22).px(8).rounded(6).flex_none().items_center().cursor_pointer()
-        .text_size(11).when(filter === "all", (el) => el.bg(t.selected).text_color(t.foreground)).text_color(filter === "all" ? t.foreground : t.muted)
-        .hover((x) => x.bg(t.hover)).on_click((e, cx) => pickFilter("all", cx))
-        .child("All"))
-      .children((() => {
-        // Chips grouped by space: spaces are the natural project groups, and
-        // each space belongs to one machine — so the machine label moves onto
-        // the group label instead of repeating on every chip.
-        const groups = [];
-        for (const x of [...projects].sort((a, b) => (a.spaceName ?? "").toLowerCase().localeCompare((b.spaceName ?? "").toLowerCase()) || a.name.localeCompare(b.name))) {
-          const gk = `${x.machine}|${x.spaceName ?? ""}`;
-          let g = groups.find((g) => g.key === gk);
-          if (!g) { g = { key: gk, space: x.spaceName ?? "", machine: x.machine, items: [] }; groups.push(g); }
-          g.items.push(x);
-        }
-        const chip = (x) => {
-          const key = `${x.machine}|${x.root}`;
-          const on = filter === key;
-          return h_flex().id(`filter-${x.name}`).h(22).px(8).rounded(6).flex_none().items_center().cursor_pointer()
-            .text_size(11).when(on, (el) => el.bg(t.selected)).text_color(on ? t.foreground : t.muted)
-            .hover((y) => y.bg(t.hover)).tooltip(x.root).on_click((e, cx) => pickFilter(key, cx))
-            .child(x.name);
-        };
-        const out = [];
-        for (const g of groups) {
-          if (g.space) out.push(div().flex_none().text_size(10).text_color(t.dim)
-            .child(`${g.space}${g.machine ? ` ${g.machine}` : ""}`));
-          for (const x of g.items) out.push(chip(x));
-        }
-        return out;
-      })());
+    const inMachine = projects.filter((x) => fc.m === null || machKey(x) === fc.m);
+    const spaceMap = new Map();
+    for (const x of inMachine) {
+      const k = spaceKey(x);
+      if (!spaceMap.has(k)) spaceMap.set(k, { key: k, name: x.spaceName || "(no workspace)", machine: x.machine, n: 0 });
+      spaceMap.get(k).n++;
+    }
+    const spaceList = [...spaceMap.values()].sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
+    const inSpace = inMachine.filter((x) => !fc.s || spaceKey(x) === fc.s);
+    const machines = [...new Set(projects.map(machKey))].sort();
+    const spaceNames = new Map();
+    for (const x of projects) if (!spaceNames.has(spaceKey(x))) spaceNames.set(spaceKey(x), x.spaceName || "(no workspace)");
+    const curProj = fc.p ? projects.find((x) => projKey(x) === fc.p) : null;
 
-    // Untracked projects, each with a one-click install.
-    const untrackedRowEl = untracked.length > 0
-      ? h_flex().px(4).min_h(24).flex_none().items_center().gap(6).overflow_x_scroll()
-          .child(div().text_size(11).text_color(t.dim).flex_none().child("not tracked:"))
-          .children(untracked.map((info) => this.untrackedRow(t, info)))
-      : null;
+    const machineItems = [
+      { key: null, label: "All machines", on: fc.m === null },
+      ...machines.map((m) => ({ key: m, label: m || "this computer", hint: `${projects.filter((x) => machKey(x) === m).length}`, on: fc.m === m })),
+    ];
+    const spaceItems = [
+      { key: null, label: "All workspaces", on: !fc.s },
+      ...spaceList.map((sp) => ({ key: sp.key, label: sp.name, hint: `${sp.n}`, on: fc.s === sp.key })),
+    ];
+    const projItems = [
+      { key: null, label: "All projects", on: !fc.p },
+      ...[...inSpace].sort((a, b) => a.name.localeCompare(b.name)).map((x) => ({ key: projKey(x), label: x.name, hint: x.machine ?? "", on: fc.p === projKey(x) })),
+    ];
+
+    const filterRow = h_flex().px(4).min_h(28).flex_none().items_center().gap(6)
+      .child(this.filterDD(t, "m", fc.m === null ? "All machines" : fc.m || "this computer", fc.m !== null, machineItems, (k) => pickCascade("m", k)))
+      .child(this.filterDD(t, "s", fc.s ? spaceNames.get(fc.s) ?? "workspace" : "All workspaces", Boolean(fc.s), spaceItems, (k) => pickCascade("s", k)))
+      .child(this.filterDD(t, "p", curProj?.name ?? "All projects", Boolean(fc.p), projItems, (k) => pickCascade("p", k)));
 
     let body;
     if (snap.phase === "loading") body = this.notice(t, "Loading…", "");
     else if (!projects.length) body = this.notice(t, "No projects found",
-      `Scanned ${snap.scanned ?? 0} spaces. Open a terminal in a project, then click ? setup — one click installs it`);
+      `Scanned ${snap.scanned ?? 0} spaces. Open a terminal in a project, then click ⚙ setup — one click installs it`);
     else {
-      const visible = filter === "all" ? projects : projects.filter((x) => `${x.machine}|${x.root}` === filter);
+      const visible = projects.filter((x) => (fc.m === null || machKey(x) === fc.m) && (!fc.s || spaceKey(x) === fc.s) && (!fc.p || projKey(x) === fc.p));
       const multi = visible.length > 1;
       const byCol = new Map();
       for (const x of visible) {
@@ -2012,8 +2062,7 @@ export default class TaskBoard extends View {
     }
 
     return div().size_full().bg(t.background).text_size(13).p(10)
-      .child(v_flex().size_full().min_h(0).gap(8).child(header).child(chipRow)
-        .when(Boolean(untrackedRowEl), (el) => el.child(untrackedRowEl))
+      .child(v_flex().size_full().min_h(0).gap(8).child(header).child(filterRow)
         .child(body));
   }
 }
