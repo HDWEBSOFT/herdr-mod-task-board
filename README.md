@@ -19,8 +19,13 @@ reasoning behind all of this is in [DESIGN.md](DESIGN.md).
 
 - **One board for everything.** Every project with a `.tasks.md`, on every
   machine connected to your Herdr, merged into shared columns
-  (Backlog · Next · Doing · Blocked · Done). Filter chips per project, grouped
-  by space, free-text search across titles, notes and subtasks.
+  (Backlog · Next · Doing · Blocked · Done). Cascading machine → workspace →
+  project filters, plus free-text search across titles, notes and subtasks.
+- **Project priorities.** An optional file-first `- priority:` line in each
+  `.tasks.md` marks the project `critical`, `high`, `med` (the default) or
+  `low`. Pick one project in the cascading filter, then use the **Priority**
+  dropdown. Critical and high-priority cards stand out; low-priority cards
+  recede — ordering and ownership stay unchanged.
 - **Start work from the board.** Tasks in Next/Backlog show **▶ start**:
   a dialog with a pre-filled prompt you can review and edit, then spawn —
   an agent launches in the right space on the right machine and picks the
@@ -84,7 +89,7 @@ your layout's section in `keys.json`.
 
 ## Getting projects onto the board
 
-Open the **? setup** panel in the board's header — it walks you through all
+Open the **⚙ Setup** panel in the board's header — it walks you through all
 three ways, with copy buttons:
 
 1. **Fastest: paste a prompt.** Copy the ready-made prompt into any agent
