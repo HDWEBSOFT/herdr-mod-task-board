@@ -105,6 +105,38 @@ function parseTasks(text) {
   return columns;
 }
 
+// Loose external references (DESIGN.md §External references): a task may carry
+// absolute http(s) URLs in its `ref:` metadata or anywhere in its notes. They
+// are navigation links only — never fetched, never provider-guessed from bare
+// ids, never synced. cx.open_url applies the platform's own scheme validation.
+function taskLinks(task) {
+  const out = [], seen = new Set();
+  const push = (u) => {
+    const clean = u.replace(/[.,;:!?)>\]"'`]+$/, "");
+    if (!/^https?:\/\/[^\s/]+\.\S/.test(clean) && !/^https?:\/\/localhost\b/.test(clean)) return;
+    if (!seen.has(clean)) { seen.add(clean); out.push(clean); }
+  };
+  const ref = (task.meta?.ref ?? "").match(/https?:\/\/[^\s<>"'\])]+/);
+  if (ref) push(ref[0]);
+  for (const line of task.notes ?? []) {
+    for (const m of line.matchAll(/https?:\/\/[^\s<>"'\])]+/g)) push(m[0]);
+  }
+  return out;
+}
+
+// Timestamped audit lines ("- 2026-12-25 12:09 — moved X → Y by user") are the
+// task's durable history; freeform text is context. The detail view shows them
+// as separate sections so neither drowns the other.
+function splitNotes(notes) {
+  const activity = [], rest = [];
+  for (const line of notes ?? []) {
+    const m = line.trim().match(/^[-*]\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2})\s+—\s+(.*)$/);
+    if (m) activity.push({ ts: m[1], text: m[2] });
+    else rest.push(line);
+  }
+  return { activity, rest };
+}
+
 function age(ms) {
   if (ms < 0) ms = 0;
   const minutes = Math.floor(ms / 60000);
@@ -1503,18 +1535,48 @@ export default class TaskBoard extends View {
     const chip = this.agentChip(t, fakeTask, d.machine, d.root);
     const timing = this.timingLine(t, fakeTask, d.col, Date.now());
     const colColor = t[{ Backlog: "dim", Next: "idle", Doing: "working", Blocked: "blocked", Done: "done" }[d.col] ?? "dim"] ?? t.dim;
+    const links = taskLinks(fakeTask);
+    const { activity, rest } = splitNotes(d.notes ?? []);
 
     // One scroll area for the long content: with the dialog's fixed height the
     // header/footer stay pinned and nothing overlaps, however tall the task is.
     const secs = v_flex().flex_1().min_h(0).gap(10).overflow_y_scrollbar().mode("hover");
-    if ((d.notes ?? []).length) {
+    if (links.length) {
+      secs.child(v_flex().gap(4).flex_none()
+        .child(div().text_size(10).font_semibold().text_color(t.dim).child("LINKS"))
+        .child(v_flex().gap(2).flex_none().rounded(6).bg(t.canvas)
+          .border(1).border_color(t.border).p(6)
+          .children(links.slice(0, 8).map((u) => {
+            const hm = u.match(/^https?:\/\/([^/?\s]+)(\/[^?\s]*)?/);
+            const label = hm ? hm[1] + (!hm[2] || hm[2] === "/" ? "" : hm[2]) : u;
+            return h_flex().gap(6).items_center().flex_none().h(22).px(4).rounded(4).cursor_pointer()
+              .text_size(11.5).text_color(t.accent)
+              .hover((x) => x.bg(t.hover))
+              .tooltip(`${u} — open in browser`)
+              .on_click((e, cx) => { cx.stop_propagation(); cx.open_url(u); })
+              .child(div().flex_none().text_size(10).child("↗"))
+              .child(div().flex_1().min_w(0).truncate().child(label));
+          }))
+          .when(links.length > 8, (el) => el.child(div().text_size(10).text_color(t.dim).px(4)
+            .child(`＋ ${links.length - 8} more — in the task notes`)))));
+    }
+    if (activity.length) {
+      secs.child(v_flex().gap(4).flex_none()
+        .child(div().text_size(10).font_semibold().text_color(t.dim).child("ACTIVITY"))
+        .child(v_flex().gap(3).flex_none().rounded(6).bg(t.canvas)
+          .border(1).border_color(t.border).p(8)
+          .children(activity.map((a) => h_flex().gap(8).items_baseline().flex_none()
+            .child(div().flex_none().text_size(10).text_color(t.dim).child(a.ts))
+            .child(div().flex_1().min_w(0).text_size(11.5).text_color(t.muted).child(a.text))))));
+    }
+    if (rest.length) {
       secs.child(v_flex().gap(4).flex_none()
         .child(h_flex().gap(6).items_center()
           .child(div().text_size(10).font_semibold().text_color(t.dim).child("NOTES"))
-          .child(this.detailSectionCopy(t, "dnotes", d.notes.join("\n"))))
+          .child(this.detailSectionCopy(t, "dnotes", rest.join("\n"))))
         .child(div().flex_none().rounded(6).bg(t.canvas)
           .border(1).border_color(t.border).p(8).text_size(12).text_color(t.muted)
-          .child(d.notes.join("\n"))));
+          .child(rest.join("\n"))));
     }
     if ((d.subs ?? []).length) {
       const done = d.subs.filter((x) => x.done).length;
