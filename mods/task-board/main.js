@@ -278,6 +278,7 @@ export default class TaskBoard extends View {
       this.ntTarget = "new";
       this.ntTitle = InputState.new({ placeholder: "task title — what needs doing" });
       this.ntNotes = TextareaState.new({ rows: 3 });
+      this.ntNotes.set_auto_grow(3, 9);
       const gen = this.ntGenPrompt(nt);
       this.ntLastGen = gen;
       this.ntPrompt = TextareaState.new({ rows: 7, value: gen });
@@ -621,14 +622,14 @@ export default class TaskBoard extends View {
         canStart ? "Start this task: review the prompt, spawn an agent" : "The agent ended — restart with a new one",
         (e, cx) => {
           cx.stop_propagation();
-          this.openDetail(task, colName, machine, badge, root, spaceId, mode);
+          this.openDetail(task, colName, machine, badge, root, spaceId, mode, pri);
         });
     }
     return v_flex().px(12).py(9).gap(6).rounded(10).flex_none()
       .bg(pri === "critical" ? t.blocked + "0D" : pri === "low" ? t.raised : t.canvas)
       .border(1).border_color((pri === "critical" || pri === "high") ? priColor : t.border).cursor_pointer()
       .hover((x) => x.border_color((pri === "critical" || pri === "high") ? priColor : t.dim))
-      .on_click(() => this.openDetail(task, colName, machine, badge, root, spaceId))
+      .on_click(() => this.openDetail(task, colName, machine, badge, root, spaceId, null, pri))
       .when(Boolean(tooltip), (el) => el.tooltip(wrapTip(tooltip)))
       .child(h_flex().gap(6).items_start()
         .child(div().flex_1().min_w(0).font_medium().text_color(t.foreground).child(task.title))
@@ -682,12 +683,13 @@ export default class TaskBoard extends View {
   // popover would not do on an inside press.
   filterDD(t, kind, currentLabel, active, items, pick) {
     const open = this.openDD === kind;
+    const icon = { m: "icon-machine", s: "icon-workspace", p: "icon-project" }[kind];
     const trigger = h_flex().h(24).px(9).rounded(6).flex_none().items_center().gap(5).cursor_pointer()
       .text_size(11).text_color(active ? t.foreground : t.muted)
       .border(1).border_color(open ? t.accent : t.border)
       .when(active, (el) => el.bg(t.selected))
       .hover((x) => x.bg(t.hover))
-      .child(svg(`mods/task-board/${{ m: "icon-machine", s: "icon-workspace", p: "icon-project" }[kind]}.svg`).size(13).flex_none().text_color({ m: t.accent, s: "#6c71c4", p: t.working }[kind] ?? t.dim))
+      .when(Boolean(icon), (el) => el.child(svg(`mods/task-board/${icon}.svg`).size(13).flex_none().text_color({ m: t.accent, s: "#6c71c4", p: t.working }[kind] ?? t.dim)))
       .child(div().flex_none().max_w(140).truncate().child(currentLabel))
       .child(div().flex_none().text_size(8).text_color(t.dim).child("▾"));
     const panel = v_flex().w(230).max_h(300).overflow_y_scroll().p(4).gap(1)
@@ -703,6 +705,110 @@ export default class TaskBoard extends View {
     return Popover.new(`fdd-${kind}`)
       .open(open)
       .on_open_change((o, cx) => { this.openDD = o ? kind : null; cx.notify(); })
+      .trigger(trigger)
+      .content(panel);
+  }
+
+  // In dialogs, priority is part of the form rather than a filter: a compact
+  // segmented control makes the four choices visible at once. It still writes
+  // project metadata immediately — the label next to it says so.
+  priorityGroup(t, current, pick, enabled = true, tip = null) {
+    const cur = PRIORITY_LEVELS.includes(current) ? current : "med";
+    return h_flex().h(26).p(1).rounded(7).flex_none().items_center().gap(1)
+      .border(1).border_color(t.border).bg(t.canvas)
+      .when(Boolean(tip), (el) => el.tooltip(tip))
+      .children(PRIORITY_LEVELS.map((id) => {
+        const on = cur === id;
+        const color = enabled ? (t[PRIORITY_COLOR[id]] ?? t.dim) : t.dim;
+        return h_flex().h(22).px(7).rounded(5).flex_none().items_center().gap(4)
+          .text_size(10.5).text_color(color)
+          .when(on, (el) => el.bg(color + "1F").font_semibold())
+          .when(enabled, (el) => el.cursor_pointer().hover((x) => x.bg(t.hover))
+            .on_click((e, cx) => { cx.stop_propagation(); pick(id, cx); cx.notify(); }))
+          .child(div().flex_none().size(6).rounded_full().bg(color))
+          .child(PRIORITY_LABEL[id]);
+      }));
+  }
+
+  // Project priority is project metadata, not a cascade level. This picker is
+  // therefore always available: with no project filtered it first asks which
+  // project inside its own popover, without touching machine/workspace/project
+  // scope. Picking a level closes the popover and writes the file.
+  projectPriorityDD(t, projects, curProj, pickPriority) {
+    const kind = "pri";
+    const open = this.openDD === kind;
+    const targetKey = this.priPickerTarget;
+    const target = curProj ?? projects.find((x) => `${x.machine ?? ""}|${x.root}` === targetKey) ?? null;
+    const cur = target ? projectPriority(target) : "med";
+    const active = Boolean(curProj && cur !== "med");
+    const trigger = h_flex().h(24).px(9).rounded(6).flex_none().items_center().gap(5).cursor_pointer()
+      .text_size(11).text_color(active ? t.foreground : t.muted)
+      .border(1).border_color(open ? t.accent : t.border)
+      .when(active, (el) => el.bg(t.selected))
+      .hover((x) => x.bg(t.hover))
+      .tooltip("Set a project's priority")
+      .child(div().flex_none().size(7).rounded_full().bg(t[PRIORITY_COLOR[cur]] ?? t.dim))
+      .child(div().flex_none().max_w(140).truncate().child(curProj ? `Priority: ${PRIORITY_LABEL[cur]}` : "Priority"))
+      .child(div().flex_none().text_size(8).text_color(t.dim).child("▾"));
+
+    const back = h_flex().id("pri-back").h(20).px(5).rounded(5).flex_none().items_center().cursor_pointer()
+      .text_size(11).text_color(t.dim).hover((x) => x.bg(t.hover).text_color(t.foreground))
+      .tooltip("Choose another project")
+      .on_click((_e, cx) => { cx.stop_propagation(); this.priPickerTarget = null; cx.notify(); })
+      .child("‹");
+    const header = target
+      ? h_flex().px(7).py(5).flex_none().items_center().gap(6)
+          .when(!curProj, (el) => el.child(back))
+          .child(v_flex().flex_1().min_w(0).gap(1)
+            .child(div().truncate().text_size(11).font_semibold().text_color(t.foreground).child(target.name))
+            .child(div().truncate().text_size(9.5).text_color(t.dim).child(target.machine ?? "this computer")))
+          .child(div().flex_none().size(7).rounded_full().bg(t[PRIORITY_COLOR[cur]] ?? t.dim))
+          .child(div().flex_none().text_size(10).text_color(t.dim).child(PRIORITY_LABEL[cur]))
+      : v_flex().px(9).py(7).flex_none().gap(2)
+          .child(div().text_size(10.5).font_semibold().text_color(t.muted).child("Project priority"))
+          .child(div().text_size(9.5).text_color(t.dim).child("choose a project — board filters stay unchanged"));
+
+    const levelRows = target ? PRIORITY_LEVELS.map((id) => h_flex().h(24).px(8).rounded(5).flex_none().items_center().gap(6).cursor_pointer()
+      .text_size(11).text_color(cur === id ? t.foreground : t.muted)
+      .when(cur === id, (el) => el.bg(t.selected))
+      .hover((x) => x.bg(t.hover))
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        this.openDD = null;
+        this.priPickerTarget = null;
+        pickPriority(id, cx, target);
+        cx.notify();
+      })
+      .child(div().flex_none().size(7).rounded_full().bg(t[PRIORITY_COLOR[id]] ?? t.dim))
+      .child(div().flex_1().min_w(0).truncate().child(PRIORITY_LABEL[id]))
+      .when(cur === id, (el) => el.child(div().flex_none().text_size(10).text_color(t.dim).child("current")))) : [];
+
+    const projectRows = [...projects].sort((a, b) => a.name.localeCompare(b.name) || (a.machine ?? "").localeCompare(b.machine ?? "")).map((x) => {
+      const pri = projectPriority(x);
+      const key = `${x.machine ?? ""}|${x.root}`;
+      return h_flex().h(27).px(8).rounded(5).flex_none().items_center().gap(6).cursor_pointer()
+        .text_size(11).text_color(t.muted)
+        .hover((x2) => x2.bg(t.hover).text_color(t.foreground))
+        .on_click((_e, cx) => { cx.stop_propagation(); this.priPickerTarget = key; cx.notify(); })
+        .child(div().flex_1().min_w(0).truncate().child(`${x.name} · ${x.machine ?? "this computer"}`))
+        .child(div().flex_none().size(7).rounded_full().bg(t[PRIORITY_COLOR[pri]] ?? t.dim))
+        .child(div().flex_none().w(38).text_size(10).text_color(t.dim).child(PRIORITY_LABEL[pri]));
+    });
+    const list = v_flex().p(4).gap(1)
+      .children(projectRows.length ? projectRows : [div().px(8).py(10).text_size(11).text_color(t.dim).child("No tracked projects yet")]);
+    const panel = v_flex().w(target ? 230 : 292).bg(t.raised).border(1).border_color(t.border).rounded(8)
+      .child(header)
+      .child(target
+        ? v_flex().p(4).gap(1).children(levelRows)
+        : div().max_h(280).overflow_y_scroll().child(list));
+
+    return Popover.new("fdd-pri")
+      .open(open)
+      .on_open_change((o, cx) => {
+        this.openDD = o ? kind : null;
+        if (!o) this.priPickerTarget = null;
+        cx.notify();
+      })
       .trigger(trigger)
       .content(panel);
   }
@@ -1067,6 +1173,24 @@ export default class TaskBoard extends View {
     const target = this.ntTarget ?? "new";
     const busy = this.ntBusy === true;
     const err = this.ntError ?? null;
+    const pjKey = pj ? `${pj.machine}|${pj.root}` : null;
+    const curPriority = pj ? (this.ntPriorities?.[pjKey] ?? pj.priority ?? "med") : "med";
+    const pickPriority = (key, cx) => {
+      if (!pj || pj.fresh || this.ntPriorityBusy) return;
+      this.ntPriorityBusy = true;
+      cx.spawn(async (cx) => {
+        const r = await this.setProjectPriority(pj, key);
+        this.ntPriorityBusy = false;
+        if (r.ok) {
+          this.ntPriorities = { ...(this.ntPriorities ?? {}), [pjKey]: key };
+          this.ntPriorityError = null;
+        } else this.ntPriorityError = r.error;
+        cx.notify();
+      });
+    };
+    const priorityControl = this.priorityGroup(t, curPriority, pickPriority,
+      Boolean(pj && !pj.fresh),
+      pj?.fresh ? "No .tasks.md yet — create the task first, then set project priority" : "Project priority — writes .tasks.md immediately");
 
     const chipRow = (items) => h_flex().flex_none().gap(6).flex_wrap().children(items);
     const pick = (label, on, tip, fn) => h_flex().h(22).px(8).rounded(6).flex_none().items_center().cursor_pointer()
@@ -1109,6 +1233,26 @@ export default class TaskBoard extends View {
       .child(div().text_size(11).font_semibold().text_color(t.muted).child(text))
       .when(Boolean(hint), (el) => el.child(div().text_size(10).text_color(t.dim).child(hint)));
 
+    // The prompt is a review surface, not the main writing surface: keep it
+    // visually quieter than Context and let the user compact it when they
+    // already trust the draft.
+    const compactPrompt = this.ntPromptCompact === true;
+    const promptToggle = h_flex().id("nt-prompt-toggle").h(20).px(7).rounded(5).flex_none().items_center().cursor_pointer()
+      .text_size(10).text_color(t.muted).border(1).border_color(t.border).hover((x) => x.bg(t.hover))
+      .on_click((e, cx) => { cx.stop_propagation(); this.ntPromptCompact = !compactPrompt; cx.notify(); })
+      .child(compactPrompt ? "expand" : "compact");
+    const promptBox = this.ntPrompt ? (() => {
+      const el = Textarea.new(this.ntPrompt).px(8).py(6).rounded(6).border(1).border_color(t.border).bg(t.canvas).text_size(11).text_color(t.foreground);
+      return compactPrompt ? el.h(92).flex_none() : el.flex_1().min_h(0);
+    })() : div();
+    const promptSection = (compactPrompt ? v_flex().flex_none().gap(5) : v_flex().flex_1().min_h(0).gap(5))
+      .child(h_flex().flex_none().items_center().gap(6)
+        .child(div().text_size(11).font_semibold().text_color(t.muted).child("Prompt"))
+        .child(div().text_size(10).text_color(t.dim).child("review draft · edit freely"))
+        .child(div().flex_1())
+        .child(promptToggle))
+      .child(promptBox);
+
     return div().size_full().bg(t.background).p(14).rounded(10).border(1).border_color(t.border)
       .when(Boolean(this.handle), (el) => el.track_focus(this.handle))
       .child(v_flex().size_full().min_h(0).gap(10)
@@ -1135,17 +1279,18 @@ export default class TaskBoard extends View {
                 ? Input.new(this.ntTitle).h(28).px(8).rounded(6).border(1).border_color(t.border).bg(t.canvas).text_color(t.foreground)
                 : div()))
             .child(v_flex().flex_none().gap(5)
-              .child(label("Notes", "written into the task for context — optional"))
+              .child(label("Context", "written into the task; also seeds the prompt"))
               .child(this.ntNotes
-                ? Textarea.new(this.ntNotes).h(64).px(8).py(6).rounded(6).border(1).border_color(t.border).bg(t.canvas).text_color(t.foreground)
+                ? Textarea.new(this.ntNotes).px(8).py(6).rounded(6).border(1).border_color(t.border).bg(t.canvas).text_size(12).text_color(t.foreground)
                 : div()))
-            .when(target !== "none", (el) => el.child(v_flex().flex_1().min_h(0).gap(5)
-              .child(label("Prompt", "auto-drafted; edit freely — your version wins"))
-              .child(this.ntPrompt
-                ? Textarea.new(this.ntPrompt).flex_1().min_h(0).px(8).py(6).rounded(6).border(1).border_color(t.border).bg(t.canvas).text_color(t.foreground)
-                : div())))))
+            .child(v_flex().flex_none().gap(5)
+              .child(label("Project priority", pj?.fresh ? "available after .tasks.md exists" : "project-level · writes now"))
+              .child(priorityControl)
+              .when(Boolean(this.ntPriorityError), (el) => el.child(div().flex_none().text_size(10).text_color(t.blocked).child(this.ntPriorityError))))
+            .when(target !== "none", (el) => el.child(promptSection))))
         .when(Boolean(err), (el) => el.child(div().flex_none().text_size(11).text_color(t.blocked).child(err)))
-        .child(h_flex().flex_none().gap(8).items_center()
+        .child(h_flex().flex_none().gap(10).items_center()
+          .child(div().flex_1().min_w(0).truncate().text_size(10).text_color(t.dim).child(hint))
           .child(h_flex().id("nt-submit").h(26).px(12).rounded(6).flex_none().items_center().cursor_pointer()
             .text_size(11.5).text_color(busy ? t.dim : t.foreground)
             .bg(busy ? t.hover : t.selected)
@@ -1163,9 +1308,7 @@ export default class TaskBoard extends View {
                 if (r?.ok) closeOverlay(props().overlay);
               });
             })
-            .child(busy ? "working…" : target === "none" ? "✚ create task" : "✚ create & dispatch"))
-          .child(div().flex_1())
-          .child(div().text_size(10).text_color(t.dim).max_w(380).child(hint))));
+            .child(busy ? "working…" : target === "none" ? "✚ create task" : "✚ create & dispatch"))));
   }
 
   historyView(t, h) {
@@ -1214,7 +1357,7 @@ export default class TaskBoard extends View {
 
   // Click a card: centered dialog with every part of the task and a copy
   // button per part. Same mod, detail mode via props — no second mod needed.
-  openDetail(task, colName, machine, badge, root, spaceId, startMode) {
+  openDetail(task, colName, machine, badge, root, spaceId, startMode, priority = "med") {
     openSingletonOverlay(this, "detail", {
       mod: "task-board",
       kind: "dialog",
@@ -1225,7 +1368,7 @@ export default class TaskBoard extends View {
         detail: {
           title: task.title, col: colName, machine, project: badge ?? null, root, spaceId,
           meta: task.meta, notes: task.notes, subs: task.subs, raw: task.raw ?? `### ${task.title}`,
-          startMode: startMode ?? null,
+          startMode: startMode ?? null, priority,
         },
       },
     });
@@ -1367,8 +1510,8 @@ export default class TaskBoard extends View {
 
   openNewTask() {
     const snap = this.snap ?? {};
-    const tracked = (snap.projects ?? []).map((x) => ({ machine: x.machine ?? null, root: x.root, name: x.name, spaceId: x.spaceId, spaceName: x.spaceName, fresh: false }));
-    const fresh = (snap.untracked ?? []).map((x) => ({ machine: x.machine ?? null, root: x.root, name: x.name, spaceId: x.spaceId, spaceName: x.spaceName, fresh: true }));
+    const tracked = (snap.projects ?? []).map((x) => ({ machine: x.machine ?? null, root: x.root, name: x.name, spaceId: x.spaceId, spaceName: x.spaceName, fresh: false, priority: projectPriority(x) }));
+    const fresh = (snap.untracked ?? []).map((x) => ({ machine: x.machine ?? null, root: x.root, name: x.name, spaceId: x.spaceId, spaceName: x.spaceName, fresh: true, priority: "med" }));
     const projects = [...tracked, ...fresh];
     if (!projects.length) return;
     // Snapshot live agents with their cwd: machine via space, cwd via pane.
@@ -1696,6 +1839,20 @@ export default class TaskBoard extends View {
     const colColor = t[{ Backlog: "dim", Next: "idle", Doing: "working", Blocked: "blocked", Done: "done" }[d.col] ?? "dim"] ?? t.dim;
     const links = taskLinks(fakeTask);
     const { activity, rest } = splitNotes(d.notes ?? []);
+    const curPriority = this.detailPriority ?? d.priority ?? "med";
+    const pickPriority = (key, cx) => {
+      if (!d.root || this.priorityBusy) return;
+      this.priorityBusy = true;
+      cx.spawn(async (cx) => {
+        const r = await this.setProjectPriority({ machine: d.machine ?? null, root: d.root }, key);
+        this.priorityBusy = false;
+        if (r.ok) {
+          this.detailPriority = key;
+          this.priorityError = null;
+        } else this.priorityError = r.error;
+        cx.notify();
+      });
+    };
 
     // One scroll area for the long content: with the dialog's fixed height the
     // header/footer stay pinned and nothing overlaps, however tall the task is.
@@ -1760,9 +1917,12 @@ export default class TaskBoard extends View {
           .on_click(close).child("✕")))
       .child(h_flex().gap(8).items_center().flex_none()
         .child(div().flex_none().size(8).rounded_full().bg(colColor))
-        .child(div().text_size(11.5).text_color(t.foreground).child(d.col))
-        .when(Boolean(d.project), (el) => el.child(div().text_size(11).text_color(t.dim)
-          .child(`${d.project}${d.machine ? ` · ${d.machine}` : ""}`))))
+        .child(div().flex_none().text_size(11.5).text_color(t.foreground).child(d.col))
+        .when(Boolean(d.project), (el) => el.child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim)
+          .child(`${d.project}${d.machine ? ` · ${d.machine}` : ""}`)))
+        .when(!d.project, (el) => el.child(div().flex_1()))
+        .when(Boolean(d.root), (el) => el.child(this.priorityGroup(t, curPriority, pickPriority, true, "Project priority — writes .tasks.md immediately"))))
+      .when(Boolean(this.priorityError), (el) => el.child(div().flex_none().text_size(10.5).text_color(t.blocked).child(this.priorityError)))
       .when(Boolean(timing), (el) => el.child(timing))
       .when(Boolean(chip), (el) => el.child(h_flex().flex_none().child(chip)))
       .child(secs)
@@ -2094,23 +2254,16 @@ export default class TaskBoard extends View {
         return { key: projKey(x), label: x.name, hint, on: fc.p === projKey(x), dot: pri === "med" ? null : t[PRIORITY_COLOR[pri]] };
       }),
     ];
-    const curPriority = projectPriority(curProj);
-    const priorityItems = PRIORITY_LEVELS.map((id) => ({ key: id, label: PRIORITY_LABEL[id], on: curPriority === id, dot: t[PRIORITY_COLOR[id]] }));
-    const pickPriority = (key, cx) => {
-      if (!curProj) return;
+    const pickPriority = (key, cx, target = curProj) => {
+      if (!target) return;
       cx.spawn(async (cx) => {
-        const r = await this.setProjectPriority(curProj, key);
+        const r = await this.setProjectPriority(target, key);
         this.priorityError = r.error ?? null;
         await this.reload();
         cx.notify();
       });
     };
-    const priorityControl = curProj
-      ? this.filterDD(t, "pri", PRIORITY_LABEL[curPriority], curPriority !== "med", priorityItems, pickPriority)
-      : h_flex().h(24).px(9).rounded(6).flex_none().items_center().gap(5)
-          .text_size(11).text_color(t.dim).border(1).border_color(t.border)
-          .tooltip("Pick one project first, then set its priority")
-          .child("Priority");
+    const priorityControl = this.projectPriorityDD(t, projects, curProj, pickPriority);
 
     const filterRow = h_flex().min_h(26).flex_none().items_center().gap(6)
       .child(this.filterDD(t, "m", fc.m === null ? "All machines" : fc.m || "this computer", fc.m !== null, machineItems, (k) => pickCascade("m", k)))

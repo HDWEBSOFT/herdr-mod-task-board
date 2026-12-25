@@ -155,8 +155,11 @@ in the assignment itself.
   answers a different question — task content, not project scope.
 - **Project priority is file metadata, not task state.** An optional
   top-level `priority:` line before the first column carries `critical`,
-  `high`, `med` (default) or `low`. The priority dropdown activates once the
-  cascading scope names one project and writes that line; cards inherit the
+  `high`, `med` (default) or `low`. Priority is not a cascade level, so the
+  board control stays available without a scoped project: with none chosen it
+  asks which project inside its own popover, leaving the board filters alone.
+  Detail and new-task dialogs expose the same project-level write as a
+  horizontal segmented control beside the task fields. Cards inherit the
   project's color and a non-default priority pill. Priority is human context
   for attention, never a column, agent assignment or automatic ordering rule.
 - **Dialogs draw their own chrome.** Every overlay opens with `frame: "none"`
@@ -240,6 +243,10 @@ re-sends the message or re-attempts the spawn. If a spawn response is
 ambiguous, the UI asks the user to check live agents before retrying, since
 a second session might otherwise start. The task's title, notes, project and
 target cannot change in the same dialog after the write; close and reopen to
-start another task. The prompt is auto-drafted from title and notes but
-regenerates only until the user edits it — from then on their words win.
+start another task. In the dialog the free-text notes are named **Context**:
+they are written into the task and also seed the prompt, so the field grows
+with its content instead of staying a fixed three-line box. The prompt is a
+review surface first — smaller type, with a compact/expand control — and it is
+auto-drafted from title and context but regenerates only until the user edits
+it; from then on their words win.
 
