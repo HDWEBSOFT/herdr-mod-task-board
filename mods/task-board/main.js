@@ -1,6 +1,6 @@
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex, Textarea, TextareaState, Input, InputState, Scrollbar } from "gpui-base";
-import { agents, terminals, panes, spaces, run, theme, checking, window, readTextFile, writeTextFile, exec, appHome, home, hc, props, openOverlay, closeOverlay, layout, shared, setShared } from "herdr";
+import { agents, terminals, panes, spaces, run, theme, checking, window, readTextFile, writeTextFile, exec, appHome, home, hc, props, openOverlay, closeOverlay, layout } from "herdr";
 
 // TaskBoard: renders every project's `.tasks.md` as an aggregated kanban.
 // Format spec: tasks-md.md in this mod folder (installed to
@@ -199,13 +199,11 @@ function layoutHasPaneHeader(node) {
   return (node.children ?? []).some(layoutHasPaneHeader);
 }
 
-function openSingletonOverlay(kind, spec) {
-  const key = `taskboard.overlay.${kind}`;
-  const old = shared(key);
-  if (typeof old === "string" && old) closeOverlay(old);
-  const id = openOverlay(spec);
-  setShared(key, id);
-  return id;
+function openSingletonOverlay(owner, kind, spec) {
+  const key = `overlay${kind}`;
+  if (owner[key]) closeOverlay(owner[key]);
+  owner[key] = openOverlay(spec);
+  return owner[key];
 }
 
 function b64(s) {
@@ -916,7 +914,7 @@ export default class TaskBoard extends View {
   }
 
   openHistory(entries) {
-    openSingletonOverlay("history", {
+    openSingletonOverlay(this, "history", {
       mod: "task-board",
       kind: "dialog",
       width: 500,
@@ -1074,7 +1072,7 @@ export default class TaskBoard extends View {
   // Click a card: centered dialog with every part of the task and a copy
   // button per part. Same mod, detail mode via props — no second mod needed.
   openDetail(task, colName, machine, badge, root, spaceId, startMode) {
-    openSingletonOverlay("detail", {
+    openSingletonOverlay(this, "detail", {
       mod: "task-board",
       kind: "dialog",
       width: 560,
@@ -1255,7 +1253,7 @@ export default class TaskBoard extends View {
         if (hit) preferred = `${hit.machine}|${hit.root}`;
       }
     } catch { }
-    openSingletonOverlay("newTask", {
+    openSingletonOverlay(this, "newTask", {
       mod: "task-board",
       kind: "dialog",
       width: 780,
@@ -1735,7 +1733,7 @@ export default class TaskBoard extends View {
   }
 
   openSetup(projects, untracked) {
-    openSingletonOverlay("setup", {
+    openSingletonOverlay(this, "setup", {
       mod: "task-board",
       kind: "dialog",
       width: 780,
