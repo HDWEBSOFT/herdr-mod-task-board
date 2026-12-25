@@ -740,7 +740,7 @@ export default class TaskBoard extends View {
   // a compact segmented control makes the four choices visible at once.
   priorityGroup(t, current, pick, enabled = true, tip = null) {
     const cur = PRIORITY_LEVELS.includes(current) ? current : "med";
-    return h_flex().h(26).p(1).rounded(7).flex_none().items_center().gap(1)
+    return h_flex().h(26).p(1).rounded(7).flex_none().self_start().items_center().gap(1)
       .border(1).border_color(t.border).bg(t.canvas)
       .when(Boolean(tip), (el) => el.tooltip(tip))
       .children(PRIORITY_LEVELS.map((id) => {
