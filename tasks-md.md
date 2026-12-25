@@ -14,8 +14,15 @@ need — `Cancelled` in particular is created the first time something is abando
 `### ` headings inside a column are tasks; a task is its heading line plus
 everything up to the next `###` or `##` heading.
 
+Before the first `##` column, optional `- key: value` lines are project
+metadata. Known key: `priority` — `critical`, `high`, `med` (the default when
+missing), or `low`. Unknown keys are fine but ignored. Project metadata is not
+task metadata: preserve it verbatim when rewriting the file; update it when the
+user explicitly asks.
+
 ```markdown
 # Tasks
+- priority: high
 
 ## Doing
 
@@ -43,7 +50,7 @@ Investigating webhook race in staging.
 
 Rules:
 
-- **Metadata**: `- key: value` lines immediately under the task heading.
+- **Task metadata**: `- key: value` lines immediately under the task heading.
   Known keys: `agent`, `started`, `eta`, `done`. Unknown keys are fine but ignored.
   Timestamps are local time `YYYY-MM-DD HH:mm`; `eta` is a point in time, not a duration.
 - **Subtasks**: `- [ ]` / `- [x]` lines in the body. Tick them as they finish.

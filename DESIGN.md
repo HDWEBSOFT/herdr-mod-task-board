@@ -153,6 +153,12 @@ in the assignment itself.
   coarser pick resetting the finer ones. A chip per project stopped scaling
   past one machine of spaces. The text search stays beside them because it
   answers a different question — task content, not project scope.
+- **Project priority is file metadata, not task state.** An optional
+  top-level `priority:` line before the first column carries `critical`,
+  `high`, `med` (default) or `low`. The priority dropdown activates once the
+  cascading scope names one project and writes that line; cards inherit the
+  project's color and a non-default priority pill. Priority is human context
+  for attention, never a column, agent assignment or automatic ordering rule.
 - **Dialogs draw their own chrome.** Every overlay opens with `frame: "none"`
   and the root element carries the background, rounding and border. The
   platform frame composited its square background past its own rounded
