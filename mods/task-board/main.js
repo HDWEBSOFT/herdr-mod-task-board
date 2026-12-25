@@ -626,7 +626,7 @@ export default class TaskBoard extends View {
         });
     }
     return v_flex().px(12).py(9).gap(6).rounded(10).flex_none()
-      .bg(pri === "critical" ? t.blocked + "0D" : pri === "low" ? t.raised : t.canvas)
+      .bg(pri === "critical" ? t.blocked + "0D" : pri === "low" ? t.raised : t.background)
       .border(1).border_color((pri === "critical" || pri === "high") ? priColor : t.border).cursor_pointer()
       .hover((x) => x.border_color((pri === "critical" || pri === "high") ? priColor : t.dim))
       .on_click(() => this.openDetail(task, colName, machine, badge, root, spaceId, null, pri))
@@ -816,7 +816,7 @@ export default class TaskBoard extends View {
   column(t, col, now) {
     const color = t[COLORS[col.name]] ?? t.dim;
     const scrollId = `tb-col-${this.instanceId}-${col.name}`;
-    return v_flex().flex_1().max_w(420).min_w(0).min_h(0).gap(4).rounded(10).bg(t.canvas).border(1).border_color(t.border).p(6)
+    return v_flex().flex_1().max_w(420).min_w(0).min_h(0).gap(4).rounded(10).bg(color + "14").border(1).border_color(color + "30").p(6)
       .child(h_flex().px(4).h(24).gap(7).flex_none().items_center()
         .child(div().size(8).rounded_full().bg(color))
         .child(div().font_semibold().text_color(t.foreground).child(col.name))
@@ -1292,9 +1292,9 @@ export default class TaskBoard extends View {
         .child(h_flex().flex_none().gap(10).items_center()
           .child(div().flex_1().min_w(0).truncate().text_size(10).text_color(t.dim).child(hint))
           .child(h_flex().id("nt-submit").h(26).px(12).rounded(6).flex_none().items_center().cursor_pointer()
-            .text_size(11.5).text_color(busy ? t.dim : t.foreground)
-            .bg(busy ? t.hover : t.selected)
-            .when(!busy, (el) => el.hover((x) => x.bg(t.hover)))
+            .text_size(11.5).font_medium().text_color(busy ? t.dim : t.accent_foreground)
+            .bg(busy ? t.hover : t.accent)
+            .when(!busy, (el) => el.hover((x) => x.opacity(0.88)))
             .on_click((e, cx) => {
               cx.stop_propagation();
               if (busy) return;
@@ -1771,9 +1771,9 @@ export default class TaskBoard extends View {
       .when(Boolean(err), (el) => el.child(div().flex_none().text_size(11).text_color(t.blocked).child(err)))
       .child(h_flex().gap(8).items_center().flex_none()
         .child(h_flex().h(24).px(10).rounded(6).flex_none().items_center().cursor_pointer()
-          .text_size(11.5).text_color(busy ? t.dim : t.foreground)
-          .bg(busy ? t.hover : t.selected)
-          .when(!busy, (el) => el.hover((x) => x.bg(t.hover)))
+          .text_size(11.5).font_medium().text_color(busy ? t.dim : t.accent_foreground)
+          .bg(busy ? t.hover : t.accent)
+          .when(!busy, (el) => el.hover((x) => x.opacity(0.88)))
           .on_click((e, cx) => {
             cx.stop_propagation();
             if (busy) return;
@@ -2206,8 +2206,8 @@ export default class TaskBoard extends View {
         .child((projects.length ? `${projects.length} project${projects.length === 1 ? "" : "s"} · ${count} task${count === 1 ? "" : "s"}` : "watching all spaces")))
       .child(div().flex_1())
       .child(h_flex().id("newtask-toggle").h(24).px(9).rounded(6).flex_none().items_center().cursor_pointer()
-        .text_size(11).font_semibold().text_color(t.accent).border(1).border_color(t.accent + "66").bg(t.accent + "1F")
-        .hover((x) => x.bg(t.accent + "33"))
+        .text_size(11).font_semibold().text_color(t.accent_foreground).bg(t.accent)
+        .hover((x) => x.opacity(0.88))
         .tooltip("Create a task — capture it, or dispatch to a new or running agent")
         .on_click((_e, cx) => { cx.stop_propagation(); this.openNewTask(); })
         .child("＋ New task"))
