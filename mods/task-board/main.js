@@ -1,4 +1,4 @@
-import { View, div } from "gpui-kit";
+import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, Textarea, TextareaState, Input, InputState, Scrollbar, Popover } from "gpui-base";
 import { agents, terminals, panes, spaces, run, theme, checking, window, readTextFile, writeTextFile, exec, appHome, home, hc, props, openOverlay, closeOverlay, layout } from "herdr";
 
@@ -687,7 +687,7 @@ export default class TaskBoard extends View {
       .border(1).border_color(open ? t.accent : t.border)
       .when(active, (el) => el.bg(t.selected))
       .hover((x) => x.bg(t.hover))
-      .child(div().flex_none().text_size(12).child({ m: "🖥️", s: "🗃️", p: "📁" }[kind] ?? ""))
+      .child(svg(`mods/task-board/${{ m: "icon-machine", s: "icon-workspace", p: "icon-project" }[kind]}.svg`).size(13).flex_none().text_color({ m: t.accent, s: "#6c71c4", p: t.working }[kind] ?? t.dim))
       .child(div().flex_none().max_w(140).truncate().child(currentLabel))
       .child(div().flex_none().text_size(8).text_color(t.dim).child("▾"));
     const panel = v_flex().w(230).max_h(300).overflow_y_scroll().p(4).gap(1)
