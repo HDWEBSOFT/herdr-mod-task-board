@@ -1630,7 +1630,7 @@ export default class TaskBoard extends View {
       mod: "task-board",
       kind: "dialog",
       frame: "none",
-      width: 780,
+      width: 880,
       height: 0.88,
       props: { newTask: { projects, agents: agentsList, preferred } },
     });
