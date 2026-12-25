@@ -710,7 +710,7 @@ export default class TaskBoard extends View {
   column(t, col, now) {
     const color = t[COLORS[col.name]] ?? t.dim;
     const scrollId = `tb-col-${this.instanceId}-${col.name}`;
-    return v_flex().flex_1().max_w(420).min_w(0).min_h(0).gap(6)
+    return v_flex().flex_1().max_w(420).min_w(0).min_h(0).gap(4).rounded(10).bg(t.canvas).border(1).border_color(t.border).p(6)
       .child(h_flex().px(4).h(24).gap(7).flex_none().items_center()
         .child(div().size(8).rounded_full().bg(color))
         .child(div().font_semibold().text_color(t.foreground).child(col.name))
@@ -2040,7 +2040,7 @@ export default class TaskBoard extends View {
       || (task.subs ?? []).some((x) => x.text.toLowerCase().includes(q));
     const count = projects.reduce((n, x) => n + x.columns.reduce((m, c) => m + c.tasks.length, 0), 0);
     const showTitle = !layoutHasPaneHeader(layout());
-    const header = h_flex().px(4).h(28).flex_none().items_center().gap(8)
+    const header = h_flex().h(26).flex_none().items_center().gap(8)
       .when(showTitle, (el) => el.child(div().text_size(15).font_semibold().text_color(t.foreground).child("Tasks")))
       .child(div().text_size(11.5).text_color(t.dim).truncate()
         .child((projects.length ? `${projects.length} project${projects.length === 1 ? "" : "s"} · ${count} task${count === 1 ? "" : "s"}` : "watching all spaces")))
@@ -2112,7 +2112,7 @@ export default class TaskBoard extends View {
           .tooltip("Pick one project first, then set its priority")
           .child("Priority");
 
-    const filterRow = h_flex().px(4).min_h(28).flex_none().items_center().gap(6)
+    const filterRow = h_flex().min_h(26).flex_none().items_center().gap(6)
       .child(this.filterDD(t, "m", fc.m === null ? "All machines" : fc.m || "this computer", fc.m !== null, machineItems, (k) => pickCascade("m", k)))
       .child(this.filterDD(t, "s", fc.s ? spaceNames.get(fc.s) ?? "workspace" : "All workspaces", Boolean(fc.s), spaceItems, (k) => pickCascade("s", k)))
       .child(this.filterDD(t, "p", curProj?.name ?? "All projects", Boolean(fc.p), projItems, (k) => pickCascade("p", k)))
@@ -2160,7 +2160,9 @@ export default class TaskBoard extends View {
     }
 
     return div().size_full().bg(t.background).text_size(13).p(10)
-      .child(v_flex().size_full().min_h(0).gap(8).child(header).child(filterRow)
+      .child(v_flex().size_full().min_h(0).gap(8)
+        .child(v_flex().flex_none().rounded(10).bg(t.canvas).border(1).border_color(t.border).px(10).py(6).gap(5)
+          .child(header).child(filterRow))
         .child(body));
   }
 }
