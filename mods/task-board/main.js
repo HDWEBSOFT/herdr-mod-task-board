@@ -1,6 +1,6 @@
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex, Textarea, TextareaState, Input, InputState, Scrollbar } from "gpui-base";
-import { agents, terminals, panes, spaces, run, theme, checking, window, readTextFile, writeTextFile, exec, appHome, home, hc, props, openOverlay, closeOverlay } from "herdr";
+import { agents, terminals, panes, spaces, run, theme, checking, window, readTextFile, writeTextFile, exec, appHome, home, hc, props, openOverlay, closeOverlay, layout } from "herdr";
 
 // TaskBoard: renders every project's `.tasks.md` as an aggregated kanban.
 // Format spec: tasks-md.md in this mod folder (installed to
@@ -190,6 +190,13 @@ function utf8Bytes(s) {
     else bytes.push(0xf0 | (c >> 18), 0x80 | ((c >> 12) & 0x3f), 0x80 | ((c >> 6) & 0x3f), 0x80 | (c & 0x3f));
   }
   return bytes;
+}
+
+function layoutHasPaneHeader(node) {
+  if (Array.isArray(node)) return node.some(layoutHasPaneHeader);
+  if (!node || typeof node !== "object") return false;
+  if (node.content?.pane?.header) return true;
+  return (node.children ?? []).some(layoutHasPaneHeader);
 }
 
 function b64(s) {
@@ -610,7 +617,7 @@ export default class TaskBoard extends View {
         .child(div().px(5).py(1).rounded(4).bg(t.raised).text_color(t.dim).text_size(10).child(String(col.tasks.length))))
       .child(h_flex().w_full().flex_1().min_w(0).min_h(0).items_stretch()
         .child(v_flex().id(scrollId).flex_1().min_w(0).h_full().overflow_y_scroll()
-          .child(v_flex().w_full().gap(6).px(2)
+          .child(v_flex().w_full().min_w(0).items_stretch().gap(6).px(2)
             .children((() => {
               // Render cost is bounded by a 50ms frame budget in the shell — a column
               // that renders every card it has (Done grows forever) eventually
@@ -637,7 +644,7 @@ export default class TaskBoard extends View {
                 })
                 .child(`＋ ${col.tasks.length - 15} more — click to show all`)))))
         .child(div().relative().flex_none().w(16).h_full()
-          .child(Scrollbar.vertical(scrollId).mode("hover"))));
+          .child(Scrollbar.vertical(scrollId).mode("hover").viewport_from_layout().absolute().inset_0())));
   }
 
   notice(t, title, body) {
@@ -1859,8 +1866,9 @@ export default class TaskBoard extends View {
       || (task.notes ?? []).join("\n").toLowerCase().includes(q)
       || (task.subs ?? []).some((x) => x.text.toLowerCase().includes(q));
     const count = projects.reduce((n, x) => n + x.columns.reduce((m, c) => m + c.tasks.length, 0), 0);
+    const showTitle = !layoutHasPaneHeader(layout());
     const header = h_flex().px(4).h(28).flex_none().items_center().gap(8)
-      .child(div().text_size(15).font_semibold().text_color(t.foreground).child("Task board"))
+      .when(showTitle, (el) => el.child(div().text_size(15).font_semibold().text_color(t.foreground).child("Tasks")))
       .child(div().text_size(11.5).text_color(t.dim).truncate()
         .child((projects.length ? `${projects.length} project${projects.length === 1 ? "" : "s"} · ${count} task${count === 1 ? "" : "s"}` : "watching all spaces")))
       .child(div().flex_1())
