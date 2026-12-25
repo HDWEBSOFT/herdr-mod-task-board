@@ -15,18 +15,20 @@ need — `Cancelled` in particular is created the first time something is abando
 everything up to the next `###` or `##` heading.
 
 Before the first `##` column, optional `- key: value` lines are project
-metadata. Known key: `priority` — `critical`, `high`, `med` (the default when
-missing), or `low`. Unknown keys are fine but ignored. Project metadata is not
-task metadata: preserve it verbatim when rewriting the file; update it when the
-user explicitly asks.
+metadata. Unknown keys are fine but ignored; preserve them verbatim when
+rewriting the file. Older files may carry a top-level `priority` line from the
+first version of that feature: preserve it too, but do not write new project
+priority there — priority is task metadata now. A board may use the legacy
+project value only as a fallback for old tasks that have no priority of their
+own.
 
 ```markdown
 # Tasks
-- priority: high
 
 ## Doing
 
 ### Fix renewal double-charge
+- priority: critical
 - agent: macmini/t7
 - started: 2026-12-17 14:30
 - eta: 2026-12-17 17:00
@@ -51,7 +53,10 @@ Investigating webhook race in staging.
 Rules:
 
 - **Task metadata**: `- key: value` lines immediately under the task heading.
-  Known keys: `agent`, `started`, `eta`, `done`. Unknown keys are fine but ignored.
+  Known keys: `priority`, `agent`, `started`, `eta`, `done`. `priority` is
+  `critical`, `high`, `med`, or `low`; missing means `med`. It is an attention
+  signal for that task only — never a column, ordering rule, owner, or
+  machine/workspace/project attribute. Unknown keys are fine but ignored.
   Timestamps are local time `YYYY-MM-DD HH:mm`; `eta` is a point in time, not a duration.
 - **Subtasks**: `- [ ]` / `- [x]` lines in the body. Tick them as they finish.
 - Any other text in the body is notes — short, current, free-form.

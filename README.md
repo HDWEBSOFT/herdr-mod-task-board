@@ -21,11 +21,10 @@ reasoning behind all of this is in [DESIGN.md](DESIGN.md).
   machine connected to your Herdr, merged into shared columns
   (Backlog · Next · Doing · Blocked · Done). Cascading machine → workspace →
   project filters, plus free-text search across titles, notes and subtasks.
-- **Project priorities.** An optional file-first `- priority:` line in each
-  `.tasks.md` marks the project `critical`, `high`, `med` (the default) or
-  `low`. Use **Priority** on the board at any time — if no project is filtered,
-  its popover asks which project first without changing the board scope — or use
-  the segmented priority control in the task detail and new-task dialogs.
+- **Task priorities.** A task can carry `- priority:` metadata with one of
+  four universal values: `critical`, `high`, `med` (the default) or `low`.
+  Set it with the segmented control in the task detail or new-task dialog;
+  the board's **Priority** filter lists those four values and nothing else.
   Critical and high-priority cards stand out; low-priority cards recede —
   ordering and ownership stay unchanged.
 - **Start work from the board.** Tasks in Next/Backlog show **▶ start**:
