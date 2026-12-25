@@ -169,6 +169,12 @@ in the assignment itself.
   scrolling side needs `items_stretch()` on the row, or the column sizes to
   its content and spills past the footer — the new-task dialog's two-column
   layout being the reminder.
+- **Sections carry boundaries, not whitespace.** The control zone (title,
+  actions, filters, search) is one `canvas` panel; every board column is a
+  `canvas` panel with its header inside. Cards stay `raised` on top, so the
+  elevation ramp reads background < canvas < raised in every theme. Flat
+  layouts rely on the eye to group loose rows — panels make the grouping
+  explicit and survive resizing.
 
 ## External references are loose links
 
