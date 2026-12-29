@@ -801,11 +801,12 @@ export default class TaskBoard extends View {
   shellButton(t, terminal, pane, space, detailOverlay = null) {
     if (!pane && !space) return null;
     return h_flex().h(detailOverlay ? 22 : 20).px(detailOverlay ? 7 : 4).flex_none().items_center().rounded(5)
-      .border(1).border_color(t.accent).bg(t.selected).text_size(10.5).font_semibold().text_color(t.accent)
-      .cursor_pointer().hover((s) => s.bg(t.hover))
+      .bg(detailOverlay ? t.selected : t.raised).text_size(10.5).font_semibold().text_color(detailOverlay ? t.accent : t.muted)
+      .when(Boolean(detailOverlay), (s) => s.border(1).border_color(t.accent))
+      .cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.accent))
       .tooltip("Open shell tab")
       .on_click((e, cx) => { cx.stop_propagation(); this.goToShell(terminal, pane, space, detailOverlay ? [detailOverlay] : []); })
-      .child(detailOverlay ? "↗ shell" : svg("mods/task-board/icon-type-dev.svg").size(12).flex_none().text_color(t.accent));
+      .child(detailOverlay ? "↗ shell" : svg("mods/task-board/icon-type-dev.svg").size(12).flex_none().text_color(t.muted));
   }
 
   peekBarView(t, pb) {
