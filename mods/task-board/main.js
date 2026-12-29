@@ -1,4 +1,4 @@
-import { View, div, svg } from "gpui-kit";
+import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, Textarea, TextareaState, Input, InputState, Popover } from "gpui-base";
 import { agents, terminals, panes, spaces, run, theme, checking, window, readTextFile, writeTextFile, exec, appHome, home, hc, props, openOverlay, closeOverlay, layout } from "herdr";
 import { URL } from "url";
@@ -11,7 +11,14 @@ import { createHash } from "crypto";
 // the human's write path — manual moves, notes and setup clicks, all audited.
 
 const ORDER = ["Backlog", "Next", "Doing", "Blocked", "Done", "Cancelled"];
-const COLORS = { Backlog: "dim", Next: "idle", Doing: "working", Blocked: "blocked", Done: "done", Cancelled: "dim" };
+const COLORS = { Backlog: "dim", Next: "idle", Doing: "working", Blocked: "blocked", Done: "done", Cancelled: "dim", Idle: "idle" };
+// The agents lens is a read-only live-world overlay on the task columns.
+// Every live status maps somewhere — idle agents get their own virtual
+// column, because an agent must never vanish while it is still alive.
+const AGENT_LENS_COL = { blocked: "Blocked", working: "Doing", done: "Done", idle: "Idle" };
+const AGENT_LENS_CAP = 3;
+const AGENT_RANK = { blocked: 4, working: 3, done: 2, idle: 1 };
+const agentUrgency = (status) => AGENT_RANK[status] ?? 0;
 const PRIORITY_LEVELS = ["critical", "high", "med", "low"];
 // Task types — the nature of the work (tasks-md.md). Optional metadata:
 // untyped is normal. The emoji is title decoration only — never parsed.
@@ -324,6 +331,58 @@ function layoutHasPaneHeader(node) {
   return (node.children ?? []).some(layoutHasPaneHeader);
 }
 
+
+// Same title rules as the shipped Agents list/AgentBoard: strip status emoji
+// and noise before deciding whether the live title adds information.
+const cleanAgentTitle = (s) => (s ?? "").replace(/^(?:\[ [!.] \] |[✋⏳]️?(?=\s)|(?!(?:\p{Emoji}️|[#*]⃣))[^\p{L}\p{N}\p{Ps}\p{Pi}\p{Emoji_Presentation}])+/u, "").trim();
+
+// Per-agent label/detail rules ported from AgentBoard, with the fleet passed
+// in so one render pass reuses the same host-boundary snapshot as the tasks.
+function agentLabelsFor(list, panesList, spacesList) {
+  const leads = new Map();
+  for (const pane of panesList) {
+    if (!pane.terminal) continue;
+    const lead = leads.get(pane.tab);
+    if (!lead || (!lead.program?.agent && (pane.program?.agent || (!lead.focused && pane.focused)))) leads.set(pane.tab, pane);
+  }
+  const tabs = new Map(spacesList.flatMap((s) => s.tabs).map((tab) => [tab.id, tab]));
+  const counts = new Map();
+  for (const a of list) counts.set(a.tab, (counts.get(a.tab) ?? 0) + 1);
+  const labels = new Map();
+  for (const a of list) {
+    const tab = tabs.get(a.tab);
+    const many = counts.get(a.tab) > 1;
+    const lead = many ? a : leads.get(a.tab);
+    const program = lead?.program?.name;
+    const live = cleanAgentTitle(lead?.title);
+    const path = /^[~/]|^[A-Za-z]:\\/.test((lead?.title ?? "").replace(/^[^\p{L}\p{N}~/]+/u, ""));
+    const telling = live && live !== (lead?.terminal ?? lead?.address) && live !== program && !path && !live.includes("@") && live.toLowerCase() !== lead?.program?.key;
+    const label = tab ? ((tab.name === program || !tab.named || many) && telling ? live : tab.name) : a.title || a.program?.name || "";
+    const detail = telling && live !== label ? live : null;
+    labels.set(a.address, { label: label || a.program?.name || a.address, detail });
+  }
+  return labels;
+}
+
+function agentAppIcon(program, size, t) {
+  if (!program?.icon) return null;
+  return program.tint
+    ? svg(program.icon).size(size).flex_none().text_color(t.foreground)
+    : image(program.icon).size(size).flex_none();
+}
+
+function cwdInRoot(cwd, root) {
+  if (!cwd || !root) return false;
+  const trim = (x) => x.replace(/[\\/]+$/, "");
+  const c = trim(cwd), r = trim(root);
+  if (!r) return false;
+  return c === r || c.startsWith(r + "/") || c.startsWith(r + "\\");
+}
+
+function bareMachineId(id) {
+  return (id ?? "").includes("/") ? id.split("/").pop() : id;
+}
+
 function openSingletonOverlay(owner, kind, spec) {
   const key = `overlay${kind}`;
   if (owner[key]) closeOverlay(owner[key]);
@@ -371,6 +430,7 @@ export default class TaskBoard extends View {
       this.detailTitle = null;
       this.detailPriority = null;
       this.detailType = undefined;
+      this.secExpanded = {};
       this.startMode = _props.detail.startMode ?? null;
       this.startInput = TextareaState.new({ rows: 9 });
       this.noteInput = TextareaState.new({ rows: 2 });
@@ -780,10 +840,15 @@ export default class TaskBoard extends View {
           this.openDetail(task, colName, machine, badge, root, spaceId, mode, pri);
         });
     }
+    // Critical red is an alarm: it says the board needs the person. Once the
+    // task is in a final column there is nothing left to act on, so the alarm
+    // styling drops off — the priority pill still carries the information.
+    const finalCol = colName === "Done" || colName === "Cancelled";
+    const alarm = pri === "critical" && !finalCol;
     return v_flex().px(12).py(9).gap(6).rounded(10).flex_none()
-      .bg(pri === "critical" ? t.blocked + "0D" : pri === "low" ? t.raised : t.background)
-      .border(1).border_color((pri === "critical" || pri === "high") ? priColor : (t[COLORS[colName]] ?? t.dim) + "59").cursor_pointer()
-      .hover((x) => x.border_color((pri === "critical" || pri === "high") ? priColor : (t[COLORS[colName]] ?? t.dim)))
+      .bg(alarm ? t.blocked + "0D" : pri === "low" ? t.raised : t.background)
+      .border(1).border_color((alarm || pri === "high") ? priColor : (t[COLORS[colName]] ?? t.dim) + "59").cursor_pointer()
+      .hover((x) => x.border_color((alarm || pri === "high") ? priColor : (t[COLORS[colName]] ?? t.dim)))
       .on_click(() => this.openDetail(task, colName, machine, badge, root, spaceId, null, pri))
       .when(Boolean(tooltip), (el) => el.tooltip(wrapTip(tooltip)))
       .child(h_flex().gap(6).items_start()
@@ -934,7 +999,8 @@ export default class TaskBoard extends View {
           .when(enabled, (el) => el.cursor_pointer().hover((x) => x.bg(t.hover))
             .tooltip(`${TYPE_LABEL[id]} — ${on ? "click again to clear" : "set as the task type"}`)
             .on_click((e, cx) => { cx.stop_propagation(); pick(on ? null : id, cx); cx.notify(); }))
-          .child(`${TYPE_EMOJI[id]} ${id}`);
+          .child(div().flex_none().text_size(13).child(TYPE_EMOJI[id]))
+          .child(id);
       }));
   }
 
@@ -977,6 +1043,159 @@ export default class TaskBoard extends View {
       .content(panel);
   }
 
+
+  // Live agents shown inside task columns. This is deliberately read-only:
+  // the cards do not move tasks, mutate agent state, or open a detail modal;
+  // clicking one only focuses the agent. Idle agents stay out of the MVP
+  // because no task column honestly means "idle".
+  agentLensItems(fc, curProj, q) {
+    const f = this._fleet ?? { agentsList: agents(), termsList: terminals(), panesList: panes(), spacesList: spaces() };
+    const list = f.agentsList ?? [];
+    const families = new Map();
+    for (const k of f.termsList ?? []) {
+      if (!k.parent || k.state !== "live") continue;
+      if (!families.has(k.parent)) families.set(k.parent, []);
+      families.get(k.parent).push(k);
+    }
+    const nested = new Set();
+    const collect = (parent) => {
+      for (const k of families.get(parent) ?? []) {
+        nested.add(k.address);
+        collect(k.address);
+      }
+    };
+    for (const a of list) collect(a.address);
+    const top = list.filter((a) => !nested.has(a.address));
+    const names = agentLabelsFor(top, f.panesList ?? [], f.spacesList ?? []);
+    const helpersOf = new Map();
+    for (const a of top) {
+      const kids = [];
+      const walk = (parent) => {
+        for (const k of families.get(parent) ?? []) {
+          kids.push({ address: k.address, status: k.status === "error" ? "blocked" : k.status });
+          walk(k.address);
+        }
+      };
+      walk(a.address);
+      helpersOf.set(a.address, kids);
+    }
+
+    const spaceMachine = new Map((f.spacesList ?? []).map((sp) => [sp.id, sp.machine ?? null]));
+    const paneCwd = new Map((f.panesList ?? []).map((pn) => [pn.pane, pn.cwd]));
+    const byCol = new Map();
+    // Idle is a stable virtual column whenever the lens is on — even empty —
+    // so a live agent always has a visible home and never silently vanishes.
+    byCol.set("Idle", []);
+    let total = 0, visible = 0;
+    for (const a of top) {
+      // Unknown future statuses fall back to Idle rather than disappearing.
+      const colName = AGENT_LENS_COL[a.status] ?? "Idle";
+      total++;
+      let machine;
+      if (spaceMachine.has(a.space)) machine = spaceMachine.get(a.space);
+      else {
+        const bare = bareMachineId(a.space);
+        if (bare && spaceMachine.has(bare)) machine = spaceMachine.get(bare);
+      }
+      if (machine === undefined) machine = a.address.includes("/") ? a.address.split("/")[0] : null;
+      const mkey = machine ?? "";
+      if (fc.m !== null && mkey !== fc.m) continue;
+      if (fc.s) {
+        const bare = bareMachineId(a.space);
+        const keys = new Set([`${mkey}|${a.space ?? ""}`, `${mkey}|${bare ?? ""}`]);
+        if (!keys.has(fc.s)) continue;
+      }
+      if (fc.p) {
+        if (!curProj || (curProj.machine ?? null) !== (machine ?? null)) continue;
+        if (!cwdInRoot(paneCwd.get(a.pane), curProj.root)) continue;
+      }
+      const n = names.get(a.address);
+      const place = [a.space_name, a.tab_name].filter(Boolean).join(" · ");
+      const label = a.pane_name || n?.label || a.program?.name || a.address;
+      const detail = n?.detail ?? null;
+      if (q) {
+        const hay = [label, detail, a.title, a.address, machine, place, a.program?.name, a.program?.key, a.app, a.status]
+          .filter(Boolean).join("\n").toLowerCase();
+        if (!hay.includes(q)) continue;
+      }
+      if (!byCol.has(colName)) byCol.set(colName, []);
+      byCol.get(colName).push({ agent: a, label, detail, machine, place, helpers: helpersOf.get(a.address) ?? [] });
+      visible++;
+    }
+    for (const items of byCol.values()) {
+      items.sort((x, y) => Number(Boolean(y.agent.pinned)) - Number(Boolean(x.agent.pinned)) || (y.agent.since ?? 0) - (x.agent.since ?? 0) || y.agent.seq - x.agent.seq);
+    }
+    return { byCol, total, visible };
+  }
+
+  // Resting agents render as slim one-line rows, not cards: prominence must
+  // follow the attention hierarchy, and most of a real fleet is idle most of
+  // the time. The anatomy difference is the message — cards are alive, rows
+  // are parked. Still clickable: focus is the only action.
+  agentLensRow(t, item, now) {
+    const a = item.agent;
+    const color = t.idle ?? t.dim;
+    const since = a.since ?? null;
+    const icon = agentAppIcon(a.program, 12, t);
+    const tooltip = [
+      `${item.label} · idle`,
+      [item.place, item.machine, item.detail].filter(Boolean).join(" · "),
+      "Resting agent — click to focus.",
+    ].filter(Boolean).join("\n");
+    return h_flex().h(24).px(6).rounded(6).flex_none().items_center().gap(6).cursor_pointer()
+      .hover((x) => x.bg(t.hover))
+      .tooltip(tooltip)
+      .on_click((e, cx) => {
+        cx.stop_propagation();
+        run("agent.focus", { terminal: a.address });
+      })
+      .child(div().flex_none().size(6).rounded_full().bg(color))
+      .when(Boolean(icon), (el) => el.child(icon))
+      .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(item.label))
+      .when(Boolean(a.pinned), (el) => el.child(svg("mods/workspace-chrome/pin.svg").size(10).flex_none().text_color(t.accent)))
+      .when(Boolean(item.machine), (el) => el.child(div().flex_none().max_w(64).truncate().text_size(10).text_color(t.dim).child(item.machine)))
+      .when(since != null, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child(age(now - since))));
+  }
+
+  agentLensCard(t, item, now) {
+    const a = item.agent;
+    const color = t[a.status] ?? t.dim;
+    const helperWorst = item.helpers.reduce((top, k) => agentUrgency(k.status) > agentUrgency(top) ? k.status : top, null);
+    const since = a.since ?? null;
+    const icon = agentAppIcon(a.program, 14, t);
+    const statusLabel = a.status === "blocked" ? "needs you" : a.status;
+    const tooltip = [
+      `${item.label} · ${statusLabel}`,
+      [item.place, item.machine, item.detail].filter(Boolean).join(" · "),
+      "Read-only live agent card — click to focus. It cannot move task state or open a detail dialog.",
+    ].filter(Boolean).join("\n");
+    return v_flex().px(12).py(8).gap(4).rounded(10).flex_none()
+      .bg(color + "14").border(2).border_color(a.pinned ? t.accent : color).cursor_pointer()
+      .hover((x) => x.bg(color + "26"))
+      .tooltip(tooltip)
+      .on_click((e, cx) => {
+        cx.stop_propagation();
+        run("agent.focus", { terminal: a.address });
+      })
+      .child(h_flex().gap(6).items_center()
+        .child(h_flex().flex_none().h(17).px(5).rounded(4).items_center()
+          .text_size(9).font_semibold().text_color(color).bg(color + "40")
+          .child("AGENT"))
+        .child(div().flex_none().size(7).rounded_full().bg(color))
+        .when(Boolean(icon), (el) => el.child(icon))
+        .child(div().flex_1().min_w(0).truncate().font_medium().text_color(t.foreground).child(item.label))
+        .when(Boolean(a.pinned), (el) => el.child(svg("mods/workspace-chrome/pin.svg").size(11).flex_none().text_color(t.accent)))
+        .when(Boolean(item.machine), (el) => el.child(div().flex_none().max_w(72).truncate().text_size(10).text_color(t.dim).child(item.machine)))
+        .when(since != null, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child(age(now - since)))))
+      .when(Boolean(item.detail), (el) => el.child(
+        div().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(item.detail)))
+      .child(h_flex().gap(6).items_center().text_size(10.5).text_color(t.dim)
+        .child(div().flex_1().min_w(0).truncate().child(item.place || statusLabel))
+        .when(item.helpers.length > 0, (el) => el.child(div().flex_none().text_color(t[helperWorst] ?? t.dim)
+          .child(`+${item.helpers.length} helper${item.helpers.length === 1 ? "" : "s"}`)))
+        .child(div().flex_none().text_color(color).child(statusLabel)));
+  }
+
   // Quick-capture inside the column, Trello-style: a quiet outline button,
   // full width. It rides the top when the list is long enough that the
   // bottom is a scroll away, otherwise it appends after the last card.
@@ -992,8 +1211,12 @@ export default class TaskBoard extends View {
       .child("＋ New task");
   }
 
-  column(t, col, now) {
+  column(t, col, now, agentItems = []) {
     const color = t[COLORS[col.name]] ?? t.dim;
+    const expandedAgents = this.expandedAgentCols?.has(col.name);
+    // Idle rows are slim one-liners, so the column shows more before collapsing.
+    const agentCap = col.name === "Idle" ? 6 : AGENT_LENS_CAP;
+    const shownAgents = expandedAgents ? agentItems : agentItems.slice(0, agentCap);
     // Creation makes sense where new work enters: Backlog/Next/Doing.
     // Blocked is a state you move into, Done/Cancelled are endings.
     const addable = ["Backlog", "Next", "Doing"].includes(col.name);
@@ -1001,10 +1224,55 @@ export default class TaskBoard extends View {
       .child(h_flex().px(4).h(24).gap(7).flex_none().items_center()
         .child(div().size(8).rounded_full().bg(color))
         .child(div().font_semibold().text_color(t.foreground).child(col.name))
-        .child(div().px(5).py(1).rounded(4).bg(t.raised).text_color(t.dim).text_size(10).child(String(col.tasks.length))))
+        .child(div().px(5).py(1).rounded(4).bg(t.raised).text_color(t.dim).text_size(10).child(String(col.tasks.length + agentItems.length)))
+        .when(col.name === "Doing", (el) => el
+          .child(div().flex_1())
+          .child((() => {
+            const SORT_MODES = [["smart", "Smart — needs you first"], ["file", "File order"], ["priority", "Priority"], ["eta", "ETA — soonest first"]];
+            const cur = this.sortMode ?? "smart";
+            const short = cur === "smart" ? "⇅" : `⇅ ${cur}`;
+            const open = this.openDD === "colsort";
+            const trigger = h_flex().id("colsort-trigger").h(18).px(5).gap(2).rounded(4).flex_none().items_center().cursor_pointer()
+              .text_size(10).text_color(cur !== "smart" || open ? t.accent : t.dim)
+              .when(cur !== "smart" || open, (x) => x.bg(t.selected))
+              .hover((x) => x.bg(t.hover))
+              .tooltip("Order this column — smart surfaces what needs you first")
+              .child(short)
+              .child(div().text_size(7).text_color(t.dim).child("▾"));
+            const panel = v_flex().w(180).p(4).gap(1).rounded(8).bg(t.raised).border(1).border_color(t.border)
+              .children(SORT_MODES.map(([k, label]) => h_flex().h(24).px(8).rounded(5).flex_none().items_center().cursor_pointer()
+                .text_size(11).text_color(cur === k ? t.accent : t.foreground)
+                .when(cur === k, (x) => x.bg(t.selected))
+                .hover((x) => x.bg(t.hover))
+                .on_click((_e, cx) => {
+                  cx.stop_propagation();
+                  this.sortMode = k;
+                  try { localStorage.setItem("taskboard.sort", k); } catch { }
+                  this.openDD = null;
+                  cx.notify();
+                })
+                .child(label)));
+            return Popover.new("colsort-dd").open(open)
+              .on_open_change((o, cx) => { this.openDD = o ? "colsort" : null; cx.notify(); })
+              .trigger(trigger)
+              .content(panel);
+          })())))
       .child(h_flex().w_full().flex_1().min_w(0).min_h(0).items_stretch()
         .child(v_flex().flex_1().min_w(0).h_full().overflow_y_scrollbar()
           .child(v_flex().w_full().min_w(0).items_stretch().gap(6)
+            .children(shownAgents.map((item) => col.name === "Idle" ? this.agentLensRow(t, item, now) : this.agentLensCard(t, item, now)))
+            .when(!expandedAgents && agentItems.length > agentCap, (el) => el.child(
+              h_flex().id(`col-agents-more-${col.name}`).mx(2).h(24).rounded(6).flex_none().items_center().justify_center().cursor_pointer()
+                .text_size(11).text_color(t.dim).hover((x) => x.bg(t.hover))
+                .tooltip("Show every live agent card in this column (slower to paint)")
+                .on_click((_e, cx) => {
+                  if (!this.expandedAgentCols) this.expandedAgentCols = new Set();
+                  this.expandedAgentCols.add(col.name);
+                  cx.notify();
+                })
+                .child(`＋ ${agentItems.length - agentCap} agents — click to show all`)))
+            .when(agentItems.length > 0 && (col.tasks.length > 0 || addable), (el) => el.child(
+              div().h(1).w_full().bg(t.border)))
             .when(addable && col.tasks.length >= 6, (el) => el.child(this.colAddBtn(t, col.name)))
             .children((() => {
               // Render cost is bounded by a 50ms frame budget in the shell — a column
@@ -1021,14 +1289,20 @@ export default class TaskBoard extends View {
               const idx = new Map(col.tasks.map((it, i) => [it, i]));
               const byFile = (a, b) => idx.get(a) - idx.get(b);
               const byPri = (a, b) => (PRI_RANK[a.priority] ?? 2) - (PRI_RANK[b.priority] ?? 2);
+              // The sort control lives in the Doing header and governs Doing
+              // only — that is the one column whose smart ordering hides raw
+              // information (attention rank reshuffles), so that is where an
+              // override earns its chrome. Every other column keeps the order
+              // that answers its question by nature: Blocked is attention,
+              // Next is pickup priority, Done is recency, the rest are files.
               const mode = this.sortMode ?? "smart";
               let sorted;
               if (col.name === "Done")
                 // Done is history — the freshest on top, not file order (agents append).
                 sorted = [...col.tasks].sort((a, b) => (parseTs(b.task.meta.done) ?? 0) - (parseTs(a.task.meta.done) ?? 0));
-              else if (mode === "file") sorted = col.tasks;
-              else if (mode === "priority") sorted = [...col.tasks].sort((a, b) => byPri(a, b) || byFile(a, b));
-              else if (mode === "eta") sorted = [...col.tasks].sort((a, b) => ((parseTs(a.task.meta.eta) ?? Infinity) - (parseTs(b.task.meta.eta) ?? Infinity)) || byFile(a, b));
+              else if (col.name === "Doing" && mode === "file") sorted = col.tasks;
+              else if (col.name === "Doing" && mode === "priority") sorted = [...col.tasks].sort((a, b) => byPri(a, b) || byFile(a, b));
+              else if (col.name === "Doing" && mode === "eta") sorted = [...col.tasks].sort((a, b) => ((parseTs(a.task.meta.eta) ?? Infinity) - (parseTs(b.task.meta.eta) ?? Infinity)) || byFile(a, b));
               else if (col.name === "Doing" || col.name === "Blocked")
                 sorted = [...col.tasks].sort((a, b) => (this.attentionRank(a, col.name, now) - this.attentionRank(b, col.name, now)) || byPri(a, b) || byFile(a, b));
               else if (col.name === "Next") sorted = [...col.tasks].sort((a, b) => byPri(a, b) || byFile(a, b));
@@ -1039,7 +1313,7 @@ export default class TaskBoard extends View {
               return shown.map((item) => this.card(t, item.task, col.name, now, item.badge, item.machine, item.root, item.spaceId, item.priority));
             })())
             .when(addable && col.tasks.length < 6, (el) => el.child(this.colAddBtn(t, col.name)))
-            .when(col.tasks.length === 0 && !addable, (el) => el.child(div().p(8).text_size(11.5).text_color(t.dim).child("—")))
+            .when(col.tasks.length === 0 && agentItems.length === 0 && !addable, (el) => el.child(div().p(8).text_size(11.5).text_color(t.dim).child("—")))
             .when(!this.expandedCols?.has(col.name) && col.tasks.length > 15, (el) => el.child(
               h_flex().id(`col-more-${col.name}`).mx(2).h(24).rounded(6).flex_none().items_center().justify_center().cursor_pointer()
                 .text_size(11).text_color(t.dim).hover((x) => x.bg(t.hover))
@@ -2149,6 +2423,28 @@ export default class TaskBoard extends View {
       .child(copied ? "copied ✓" : label);
   }
 
+  // Section headers are the collapse toggle when the section has more than
+  // it shows: chevron first, the whole row a click target. Copy stays an
+  // independent button inside. Collapsed is the default — the detail is for
+  // scanning the task, and only the interested read the long tail.
+  secHead(t, key, label, collapsible, copyWidget = null, count = null) {
+    const open = Boolean(this.secExpanded?.[key]);
+    return h_flex().gap(6).items_center().flex_none()
+      .child(h_flex().gap(4).items_center().flex_none()
+        .when(collapsible, (el) => el.cursor_pointer()
+          .tooltip(open ? "Collapse" : "Expand all")
+          .on_click((e, cx) => {
+            cx.stop_propagation();
+            if (!this.secExpanded) this.secExpanded = {};
+            this.secExpanded[key] = !open;
+            cx.notify();
+          }))
+        .when(collapsible, (el) => el.child(div().flex_none().w(10).text_size(9).text_color(t.dim).child(open ? "▾" : "▸")))
+        .child(div().text_size(10).font_semibold().text_color(t.dim).child(label))
+        .when(count != null, (el) => el.child(div().px(4).rounded(4).bg(t.raised).text_color(t.dim).text_size(9).flex_none().child(String(count)))))
+      .when(Boolean(copyWidget), (el) => el.child(copyWidget));
+  }
+
   detailSectionCopy(t, key, text, tip = "Copy this section") {
     const copied = this.copiedAt?.[key] && Date.now() - this.copiedAt[key] < 4000;
     return div().flex_none().text_size(11).cursor_pointer()
@@ -2363,35 +2659,80 @@ export default class TaskBoard extends View {
             .child(`＋ ${links.length - 8} more — in the task notes`)))));
     }
     if (activity.length) {
-      secs.child(v_flex().gap(4).flex_none()
-        .child(div().text_size(10).font_semibold().text_color(t.dim).child("ACTIVITY"))
-        .child(v_flex().gap(3).flex_none().rounded(6).bg(t.canvas)
-          .border(1).border_color(t.border).p(8)
-          .children(activity.map((a) => h_flex().gap(8).items_baseline().flex_none()
-            .child(div().flex_none().text_size(10).text_color(t.dim).child(a.ts))
-            .child(div().flex_1().min_w(0).text_size(11.5).text_color(t.muted).child(a.text))))));
+      const actOpen = Boolean(this.secExpanded?.act);
+      const actVisible = actOpen ? activity : activity.slice(-5);
+      const actRows = actVisible.map((a) => h_flex().gap(8).items_baseline().flex_none()
+        .child(div().flex_none().text_size(10).text_color(t.dim).child(a.ts))
+        .child(div().flex_1().min_w(0).text_size(11.5).text_color(t.muted).child(a.text)));
+      const actBody = v_flex().gap(3).flex_none().rounded(6).bg(t.canvas).border(1).border_color(t.border).p(8);
+      if (!actOpen && activity.length > 5) {
+        actBody.child(div().flex_none().text_size(10).text_color(t.dim).cursor_pointer()
+          .hover((x) => x.text_color(t.accent))
+          .on_click((e, cx) => {
+            cx.stop_propagation();
+            if (!this.secExpanded) this.secExpanded = {};
+            this.secExpanded.act = true;
+            cx.notify();
+          })
+          .child(`‥ ${activity.length - 5} earlier — click to read`));
+      }
+      actBody.children(actRows);
+      const actHead = this.secHead(t, "act", "ACTIVITY", activity.length > 5,
+        this.detailSectionCopy(t, "dact", activity.map((a) => `${a.ts}  ${a.text}`).join("\n")), activity.length);
+      secs.child(v_flex().gap(4).flex_none().child(actHead).child(actBody));
     }
     if (rest.length) {
-      secs.child(v_flex().gap(4).flex_none()
-        .child(h_flex().gap(6).items_center()
-          .child(div().text_size(10).font_semibold().text_color(t.dim).child("NOTES"))
-          .child(this.detailSectionCopy(t, "dnotes", rest.join("\n"))))
-        .child(div().flex_none().rounded(6).bg(t.canvas)
-          .border(1).border_color(t.border).p(8).text_size(12).text_color(t.muted)
-          .child(rest.join("\n"))));
+      const notesOpen = Boolean(this.secExpanded?.notes);
+      const noteLines = rest.join("\n").split("\n");
+      const notesVisible = notesOpen ? rest.join("\n") : noteLines.slice(0, 5).join("\n");
+      const noteBody = v_flex().flex_none().rounded(6).bg(t.canvas).border(1).border_color(t.border).p(8)
+        .child(div().flex_none().text_size(12).text_color(t.muted).child(notesVisible));
+      if (!notesOpen && noteLines.length > 5) {
+        // The hint is itself the affordance — clicking it expands.
+        noteBody.child(div().flex_none().text_size(10).text_color(t.dim).cursor_pointer()
+          .hover((x) => x.text_color(t.accent))
+          .on_click((e, cx) => {
+            cx.stop_propagation();
+            if (!this.secExpanded) this.secExpanded = {};
+            this.secExpanded.notes = true;
+            cx.notify();
+          })
+          .child(`‥ ${noteLines.length - 5} more lines`));
+      }
+      const noteHead = this.secHead(t, "notes", "NOTES", noteLines.length > 5,
+        this.detailSectionCopy(t, "dnotes", rest.join("\n")));
+      secs.child(v_flex().gap(4).flex_none().child(noteHead).child(noteBody));
     }
     if ((d.subs ?? []).length) {
       const done = d.subs.filter((x) => x.done).length;
       const subText = d.subs.map((x) => `- [${x.done ? "x" : " "}] ${x.text}`).join("\n");
-      secs.child(v_flex().gap(4).flex_none()
-        .child(h_flex().gap(6).items_center()
-          .child(div().text_size(10).font_semibold().text_color(t.dim).child(`SUBTASKS ${done}/${d.subs.length}`))
-          .child(this.detailSectionCopy(t, "dsubs", subText)))
-        .child(v_flex().gap(3).flex_none().rounded(6).bg(t.canvas)
-          .border(1).border_color(t.border).p(8)
-          .children(d.subs.map((x) => h_flex().gap(6).items_center().flex_none()
-            .child(div().flex_none().text_size(11).text_color(x.done ? t.done : t.dim).child(x.done ? "☑" : "☐"))
-            .child(div().text_size(12).text_color(x.done ? t.dim : t.foreground).child(x.text))))));
+      // Collapsed shows what still needs doing: up to five unfinished in
+      // file order. Everything fits when the list is short anyway, and an
+      // all-done list leaves a small sample rather than a blank box.
+      const subsOpen = Boolean(this.secExpanded?.subs);
+      const collapsible = d.subs.length > 5;
+      let subVisible = collapsible ? d.subs.filter((x) => !x.done).slice(0, 5) : d.subs;
+      if (!subVisible.length) subVisible = d.subs.slice(0, 3);
+      if (!collapsible || subsOpen) subVisible = d.subs;
+      const subRows = subVisible.map((x) => h_flex().gap(6).items_center().flex_none()
+        .child(div().flex_none().text_size(11).text_color(x.done ? t.done : t.dim).child(x.done ? "☑" : "☐"))
+        .child(div().text_size(12).text_color(x.done ? t.dim : t.foreground).child(x.text)));
+      const subBody = v_flex().gap(3).flex_none().rounded(6).bg(t.canvas).border(1).border_color(t.border).p(8)
+        .children(subRows);
+      if (collapsible && !subsOpen) {
+        subBody.child(div().flex_none().text_size(10).text_color(t.dim).cursor_pointer()
+          .hover((x) => x.text_color(t.accent))
+          .on_click((e, cx) => {
+            cx.stop_propagation();
+            if (!this.secExpanded) this.secExpanded = {};
+            this.secExpanded.subs = true;
+            cx.notify();
+          })
+          .child(`‥ ${d.subs.length - subVisible.length} more — click to show all`));
+      }
+      const subHead = this.secHead(t, "subs", `SUBTASKS ${done}/${d.subs.length}`, collapsible,
+        this.detailSectionCopy(t, "dsubs", subText));
+      secs.child(v_flex().gap(4).flex_none().child(subHead).child(subBody));
     }
 
     return v_flex().size_full().p(14).gap(10).bg(t.background).rounded(10).border(1).border_color(t.border)
@@ -3037,8 +3378,12 @@ export default class TaskBoard extends View {
       if (!this.sortMode) {
         try { this.sortMode = localStorage.getItem("taskboard.sort") || "smart"; } catch { this.sortMode = "smart"; }
       }
+      if (this.showAgents === undefined) {
+        try { const v = localStorage.getItem("taskboard.agents"); this.showAgents = v == null ? true : v === "1"; } catch { this.showAgents = true; }
+      }
     }
     const hiddenCols = this.hiddenCols ?? new Set();
+    const showAgents = Boolean(this.showAgents);
     const q = (this.searchInput?.value() ?? "").trim().toLowerCase();
     const matches = (task) => !q || task.title.toLowerCase().includes(q)
       || (task.notes ?? []).join("\n").toLowerCase().includes(q)
@@ -3074,16 +3419,18 @@ export default class TaskBoard extends View {
           try { localStorage.setItem("taskboard.cols", JSON.stringify([...this.hiddenCols])); } catch { }
           cx.notify();
         };
+        const colChoices = showAgents ? [...ORDER, "Idle"] : ORDER;
+        const nHiddenCols = colChoices.filter((n) => hiddenCols.has(n)).length;
         const trigger = h_flex().h(24).px(9).rounded(6).flex_none().items_center().gap(5).cursor_pointer()
-          .text_size(11).text_color(hiddenCols.size ? t.foreground : t.muted)
+          .text_size(11).text_color(nHiddenCols ? t.foreground : t.muted)
           .border(1).border_color(open ? t.accent : t.border)
-          .when(hiddenCols.size > 0, (el) => el.bg(t.selected))
+          .when(nHiddenCols > 0, (el) => el.bg(t.selected))
           .hover((x) => x.bg(t.hover))
           .child(svg("mods/task-board/icon-columns.svg").size(13).flex_none().text_color(t.muted))
-          .child(div().flex_none().child(hiddenCols.size ? `Columns · ${ORDER.length - hiddenCols.size}/${ORDER.length}` : "Columns"))
+          .child(div().flex_none().child(nHiddenCols ? `Columns · ${colChoices.length - nHiddenCols}/${colChoices.length}` : "Columns"))
           .child(div().flex_none().text_size(8).text_color(t.dim).child("▾"));
         const panel = v_flex().w(190).p(4).gap(1).bg(t.raised).border(1).border_color(t.border).rounded(8)
-          .children(ORDER.map((name) => {
+          .children(colChoices.map((name) => {
             const shown = !hiddenCols.has(name);
             return h_flex().h(24).px(8).rounded(5).flex_none().items_center().gap(7).cursor_pointer()
               .text_size(11).text_color(shown ? t.foreground : t.dim)
@@ -3098,18 +3445,6 @@ export default class TaskBoard extends View {
           .on_open_change((o, cx) => { this.openDD = o ? "cols" : null; cx.notify(); })
           .trigger(trigger)
           .content(panel);
-      })())
-      .child((() => {
-        // Smart is the default lens; the other modes are an explicit override
-        // for a uniform scan. One control for the whole board — per-column
-        // knobs would spend chrome on a preference that is set once and left.
-        const MODES = [["smart", "Smart — needs you first in Doing"], ["file", "File order"], ["priority", "Priority"], ["eta", "ETA — soonest first"]];
-        const cur = this.sortMode ?? "smart";
-        const items = MODES.map(([k, label]) => ({ key: k, label, on: cur === k }));
-        return this.filterDD(t, "sort", cur === "smart" ? "Sort" : `Sort: ${MODES.find(([k]) => k === cur)?.[1]?.split(" —")[0] ?? cur}`, cur !== "smart", items, (k) => {
-          this.sortMode = k;
-          try { localStorage.setItem("taskboard.sort", k); } catch { }
-        });
       })())
       .child(div().flex_1())
       .child(h_flex().id("newtask-toggle").h(24).px(9).rounded(6).flex_none().items_center().cursor_pointer()
@@ -3175,6 +3510,21 @@ export default class TaskBoard extends View {
       })),
     ];
     const typeControl = this.filterDD(t, "typ", fc.t ? `${TYPE_EMOJI[fc.t]} ${TYPE_LABEL[fc.t]}` : "Type", Boolean(fc.t), typeItems, (k) => pickCascade("t", k));
+    const agentLens = showAgents ? this.agentLensItems(fc, curProj, q) : null;
+    const agentsToggle = h_flex().id("agents-lens-toggle").h(24).px(8).rounded(6).flex_none().items_center().gap(5).cursor_pointer()
+      .text_size(11).text_color(showAgents ? t.foreground : t.muted)
+      .border(1).border_color(showAgents ? t.accent : t.border)
+      .when(showAgents, (el) => el.bg(t.selected))
+      .hover((x) => x.bg(t.hover))
+      .tooltip("Show live agents at the top of the task columns — working in Doing, blocked in Blocked, done in Done, resting in Idle. Read-only cards: click focuses the agent.")
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        this.showAgents = !this.showAgents;
+        try { localStorage.setItem("taskboard.agents", this.showAgents ? "1" : "0"); } catch { }
+        cx.notify();
+      })
+      .child(div().flex_none().text_color(showAgents ? t.accent : t.dim).child(showAgents ? "☑" : "☐"))
+      .child(`Agents${showAgents && agentLens ? ` · ${agentLens.visible}` : ""}`);
 
     const filterRow = h_flex().min_h(26).flex_none().items_center().gap(6)
       .child(this.filterDD(t, "m", fc.m === null ? "All machines" : fc.m || "this computer", fc.m !== null, machineItems, (k) => pickCascade("m", k)))
@@ -3182,6 +3532,7 @@ export default class TaskBoard extends View {
       .child(this.filterDD(t, "p", curProj?.name ?? "All projects", Boolean(fc.p), projItems, (k) => pickCascade("p", k)))
       .child(priorityControl)
       .child(typeControl)
+      .child(agentsToggle)
       .when(fc.m !== null || Boolean(fc.s) || Boolean(fc.p) || fc.pri !== null || Boolean(fc.t), (el) => el.child(h_flex().id("filter-reset").h(24).px(8).rounded(6).flex_none().items_center().cursor_pointer()
         .text_size(11).text_color(t.dim)
         .hover((x) => x.bg(t.hover).text_color(t.foreground))
@@ -3216,6 +3567,11 @@ export default class TaskBoard extends View {
           }
         }
       }
+      if (agentLens) {
+        for (const name of agentLens.byCol.keys()) {
+          if (!byCol.has(name)) byCol.set(name, { name, tasks: [] });
+        }
+      }
       const known = ORDER.filter((name) => byCol.has(name));
       const extra = [...byCol.keys()].filter((name) => !ORDER.includes(name));
       const columns = [...known, ...extra].map((name) => byCol.get(name)).filter((col) => !hiddenCols.has(col.name));
@@ -3225,7 +3581,7 @@ export default class TaskBoard extends View {
         ? q ? this.notice(t, "No matches", `No tasks match "${q}" — try fewer words`)
           : this.notice(t, "No tasks yet", "The file exists but has no ## sections with tasks.")
         : h_flex().flex_1().min_h(0).items_stretch().gap(8)
-            .children(columns.map((col) => this.column(t, col, now)));
+            .children(columns.map((col) => this.column(t, col, now, agentLens?.byCol.get(col.name) ?? [])));
     }
 
     return div().size_full().bg(t.background).text_size(13).p(10)
