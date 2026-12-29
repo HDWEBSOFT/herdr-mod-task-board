@@ -547,14 +547,21 @@ export default class TaskBoard extends View {
         .child(div().flex_none().size(6).rounded_full().bg(t[a.status] ?? t.dim))
         .child(div().truncate().child(label.replace(/^[^\p{L}\p{N}]+/u, "").slice(0, 60)));
     }
+    // A plain terminal behind an `agent:` claim means the agent process
+    // exited and left its shell behind — nobody records a bare terminal as a
+    // task's agent. Say so honestly. The peek stays, but reframed: the shell
+    // is where the session's final output lives, exactly what a post-mortem
+    // wants to read. Resurrection is the footer Restart button's job, not
+    // this chip's.
     const k = r.term;
-    return h_flex().flex_1().min_w(0).gap(5).items_center().text_size(10.5).cursor_pointer().text_color(t.muted)
+    const ref = (task.meta.agent ?? "").split("/").pop();
+    return h_flex().flex_1().min_w(0).gap(5).items_center().text_size(10.5).cursor_pointer().text_color(t.dim)
       .bg(t.raised).rounded(5).px(6).h(20)
-      .hover((s) => s.text_color(t.foreground))
-      .tooltip(`Peek ${k.name || k.address}`)
+      .hover((s) => s.text_color(t.muted))
+      .tooltip(`${ref} ended — its shell still holds the final output. Click to read it; ↻ Restart below spawns a fresh agent to pick the task back up`)
       .on_click((_e, cx) => { cx.stop_propagation(); run("terminal.peek", { terminal: k.address }); })
-      .child(div().flex_none().size(6).rounded_full().bg(t.idle ?? t.dim))
-      .child(div().truncate().child(k.name || k.template || k.address));
+      .child(div().flex_none().size(6).rounded_full().bg(t.dim))
+      .child(div().truncate().child(`${ref} · ended`));
   }
 
   timingLine(t, task, colName, now) {
