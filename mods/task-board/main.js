@@ -391,6 +391,27 @@ function openSingletonOverlay(owner, kind, spec) {
   return owner[key];
 }
 
+// The board's quick-look, nearly the whole window: the same composition as the
+// shell's terminal.peek — the shipped peek mod's bar (identity, ↗ go to/keep,
+// ✕ close) over the terminal itself — because the shell's own peek is fixed at
+// 80% and mods cannot retune it. The terminal reflows to fill the frame, the
+// overlay closes itself when the terminal ends, and the bar's ✕/click-beside
+// close it. One at a time: a fresh look replaces the previous one.
+function bigPeek(owner, address) {
+  openSingletonOverlay(owner, "BigPeek", {
+    kind: "dialog",
+    width: 0.97,
+    height: 0.97,
+    layout: {
+      type: "column",
+      children: [
+        { type: "block", size: { px: 34 }, content: { mod: "peek", props: { terminal: address } } },
+        { type: "block", content: { terminal: address } },
+      ],
+    },
+  });
+}
+
 function b64(s) {
   const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
   const bytes = utf8Bytes(s);
@@ -665,7 +686,7 @@ export default class TaskBoard extends View {
       .tooltip(`No agent is recorded in .tasks.md — nearest live ${near.kind} in this project: ${what}. Click to focus them; this does not assign the task.`)
       .on_click((_e, cx) => {
         cx.stop_propagation();
-        run(near.kind === "agent" ? "agent.focus" : "terminal.peek", { terminal: addr });
+        if (near.kind === "agent") run("agent.focus", { terminal: addr }); else bigPeek(this, addr);
         if (near.kind === "agent") onJump?.(cx);
       })
       .child(div().flex_none().size(6).rounded_full().bg(t.dim))
@@ -697,7 +718,7 @@ export default class TaskBoard extends View {
         .tooltip(`${r.ref} ended — nearest live ${near.kind} in this project: ${what}. Click to focus.`)
         .on_click((_e, cx) => {
           cx.stop_propagation();
-          run(near.kind === "agent" ? "agent.focus" : "terminal.peek", { terminal: addr });
+          if (near.kind === "agent") run("agent.focus", { terminal: addr }); else bigPeek(this, addr);
           if (near.kind === "agent") onJump?.(cx);
         })
         .child(div().flex_none().size(6).rounded_full().bg(t.dim))
@@ -727,7 +748,7 @@ export default class TaskBoard extends View {
       .bg(t.raised).rounded(5).px(6).h(20)
       .hover((s) => s.text_color(t.muted))
       .tooltip(`${ref} ended — its shell still holds the final output. Click to read it; ↻ Restart below spawns a fresh agent to pick the task back up`)
-      .on_click((_e, cx) => { cx.stop_propagation(); run("terminal.peek", { terminal: k.address }); })
+      .on_click((_e, cx) => { cx.stop_propagation(); bigPeek(this, k.address); })
       .child(div().flex_none().size(6).rounded_full().bg(t.dim))
       .child(div().truncate().child(`${ref} · ended`));
   }
@@ -860,7 +881,7 @@ export default class TaskBoard extends View {
       .border(1).border_color((alarm || pri === "high") ? priColor : (t[COLORS[colName]] ?? t.dim) + "59").cursor_pointer()
       .hover((x) => x.border_color((alarm || pri === "high") ? priColor : (t[COLORS[colName]] ?? t.dim)))
       .on_click(() => {
-        if (peekClick) run("terminal.peek", { terminal: agentRes.agent.address });
+        if (peekClick) bigPeek(this, agentRes.agent.address);
         else this.openDetail(task, colName, machine, badge, root, spaceId, null, pri);
       })
       .when(Boolean(tooltip), (el) => el.tooltip(wrapTip(tooltip)))
@@ -1172,7 +1193,7 @@ export default class TaskBoard extends View {
       .tooltip(tooltip)
       .on_click((e, cx) => {
         cx.stop_propagation();
-        run("terminal.peek", { terminal: a.address });
+        bigPeek(this, a.address);
       })
       .child(div().flex_none().size(6).rounded_full().bg(color))
       .when(Boolean(icon), (el) => el.child(icon))
@@ -1205,7 +1226,7 @@ export default class TaskBoard extends View {
       .tooltip(tooltip)
       .on_click((e, cx) => {
         cx.stop_propagation();
-        run("terminal.peek", { terminal: a.address });
+        bigPeek(this, a.address);
       })
       .child(h_flex().gap(6).items_center()
         .child(h_flex().flex_none().h(17).px(5).rounded(4).items_center()
