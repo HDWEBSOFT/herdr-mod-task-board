@@ -2312,25 +2312,27 @@ export default class TaskBoard extends View {
           .on_click(close).child("✕")))
       .when(Boolean(this.titleError), (el) => el.child(div().flex_none().text_size(10.5).text_color(t.blocked).child(this.titleError)))
       // Classification rows pair each editable control with the fact it
-      // belongs with: priority with workflow state, type with time. Labels
-      // sit right-aligned in a fixed gutter so both control edges share one
-      // vertical line; the paired facts pin to the right edge, so each row
-      // reads as two anchored columns with intentional space between.
+      // belongs with: priority with workflow state, type with time. Facts
+      // anchor the left edge in a fixed-width truncation zone; the labeled
+      // controls anchor the right edge — both ends flush, the space between
+      // intentional. Control left edges stagger by design: right-flush is
+      // the alignment the person asked for.
       .when(Boolean(d.root), (el) => el.child(v_flex().flex_none().gap(6)
         .child(h_flex().gap(10).items_center().flex_none()
-          .child(div().flex_none().w(64).text_right().text_size(11).text_color(t.dim).child("Priority"))
-          .child(this.priorityGroup(t, curPriority, pickPriority, true, "Task priority — writes .tasks.md immediately"))
-          .child(div().flex_1().min_w(8))
-          .child(h_flex().gap(6).items_center().flex_none().max_w(240)
+          .child(h_flex().gap(6).items_center().flex_none().w(168).overflow_hidden()
             .child(div().flex_none().size(8).rounded_full().bg(colColor))
             .child(div().flex_none().text_size(11.5).text_color(t.foreground).child(d.col))
             .when(Boolean(d.project), (el2) => el2.child(div().flex_none().min_w(0).truncate().text_size(11).text_color(t.dim)
-              .child(`${d.project}${d.machine ? ` · ${d.machine}` : ""}`)))))
-        .child(h_flex().gap(10).items_center().flex_none()
-          .child(div().flex_none().w(64).text_right().text_size(11).text_color(t.dim).child("Type"))
-          .child(this.typeGroup(t, curType, pickType, true, "Nature of the work — writes .tasks.md immediately; untyped is normal"))
+              .child(`${d.project}${d.machine ? ` · ${d.machine}` : ""}`))))
           .child(div().flex_1().min_w(8))
-          .when(Boolean(timing), (el2) => el2.child(timing)))))
+          .child(div().flex_none().text_size(11).text_color(t.dim).child("Priority"))
+          .child(this.priorityGroup(t, curPriority, pickPriority, true, "Task priority — writes .tasks.md immediately")))
+        .child(h_flex().gap(10).items_center().flex_none()
+          .child(div().flex_none().w(168).overflow_hidden()
+            .when(Boolean(timing), (el2) => el2.child(timing)))
+          .child(div().flex_1().min_w(8))
+          .child(div().flex_none().text_size(11).text_color(t.dim).child("Type"))
+          .child(this.typeGroup(t, curType, pickType, true, "Nature of the work — writes .tasks.md immediately; untyped is normal")))))
       .when(Boolean(this.priorityError), (el) => el.child(div().flex_none().text_size(10.5).text_color(t.blocked).child(this.priorityError)))
       .when(Boolean(this.typeError), (el) => el.child(div().flex_none().text_size(10.5).text_color(t.blocked).child(this.typeError)))
       .when(!d.root, (el) => el.child(h_flex().gap(8).items_center().flex_none()
