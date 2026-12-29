@@ -800,13 +800,13 @@ export default class TaskBoard extends View {
 
   shellButton(t, terminal, pane, space, detailOverlay = null) {
     if (!pane && !space) return null;
-    return h_flex().h(detailOverlay ? 22 : 20).px(detailOverlay ? 7 : 4).flex_none().items_center().rounded(5)
-      .bg(detailOverlay ? t.selected : t.raised).text_size(10.5).font_semibold().text_color(detailOverlay ? t.accent : t.muted)
-      .when(Boolean(detailOverlay), (s) => s.border(1).border_color(t.accent))
-      .cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.accent))
-      .tooltip("Open shell tab")
+    return h_flex().h(detailOverlay ? 22 : 18).px(detailOverlay ? 7 : 4).flex_none().items_center().rounded(5)
+      .border(1).border_color(t.accent).bg(t.selected).text_size(10.5).font_semibold().text_color(t.accent)
+      .cursor_pointer().hover((s) => s.bg(t.hover))
+      .tooltip("Open shell")
       .on_click((e, cx) => { cx.stop_propagation(); this.goToShell(terminal, pane, space, detailOverlay ? [detailOverlay] : []); })
-      .child(detailOverlay ? "↗ shell" : svg("mods/task-board/icon-type-dev.svg").size(12).flex_none().text_color(t.muted));
+      .child(svg("mods/task-board/icon-type-dev.svg").size(12).flex_none().text_color(t.accent))
+      .when(Boolean(detailOverlay), (button) => button.gap(4).child("shell"));
   }
 
   peekBarView(t, pb) {
@@ -1058,20 +1058,11 @@ export default class TaskBoard extends View {
     // styling drops off — the priority pill still carries the information.
     const finalCol = colName === "Done" || colName === "Cancelled";
     const alarm = pri === "critical" && !finalCol;
-    // Click follows the live truth: a task with a living agent is its terminal
-    // — peeking shows the work itself without leaving the board. Everything
-    // else still opens the detail dialog. Final columns are review, not live
-    // work, so they keep the dialog even if an agent happens to linger.
-    const peekClick = agentRes?.kind === "agent" && !finalCol;
     return v_flex().px(12).py(9).gap(6).rounded(10).flex_none()
       .bg(alarm ? t.blocked + "0D" : pri === "low" ? t.raised : t.background)
       .border(1).border_color((alarm || pri === "high") ? priColor : (t[COLORS[colName]] ?? t.dim) + "59").cursor_pointer()
       .hover((x) => x.border_color((alarm || pri === "high") ? priColor : (t[COLORS[colName]] ?? t.dim)))
-      .on_click(() => {
-        if (peekClick) bigPeek(this, agentRes.agent.address);
-        else this.openDetail(task, colName, machine, badge, root, spaceId, null, pri);
-      })
-      .when(Boolean(tooltip), (el) => el.tooltip(wrapTip(tooltip)))
+      .on_click(() => this.openDetail(task, colName, machine, badge, root, spaceId, null, pri))
       .child(h_flex().gap(6).items_start()
         .child((() => {
           // The type shows exactly once on a card: at the title, slightly
@@ -1091,14 +1082,9 @@ export default class TaskBoard extends View {
           // line. gpui text is single-style, so inline costs the size
           // difference — flow wins.
           return div().flex_1().min_w(0).font_medium().text_color(t.foreground)
+            .when(Boolean(tooltip), (el) => el.tooltip(wrapTip(tooltip)))
             .child(shown ? `${shown} ${text}` : text);
         })())
-        .when(peekClick, (el) => el.child(div().flex_none().text_size(11).cursor_pointer()
-          .text_color(t.dim)
-          .hover((x) => x.text_color(t.foreground))
-          .tooltip("Open the task details — clicking the card peeks at the live agent instead")
-          .on_click((e, cx) => { cx.stop_propagation(); this.openDetail(task, colName, machine, badge, root, spaceId, null, pri); })
-          .child("detail")))
         .child(this.cardCopy(t, task, machine, badge)))
       .when(Boolean(timing), (el) => el.child(timing))
       // Status row: read-only facts about the task. Actions live on their own
@@ -1106,8 +1092,9 @@ export default class TaskBoard extends View {
       // controls mid-label, which read as broken rather than dense.
       .child(h_flex().gap(8).items_center().flex_wrap()
         .when(pri !== "med", (el) => el.child(this.statusPill(t, PRIORITY_LABEL[pri], priColor, `Task priority: ${PRIORITY_LABEL[pri]}`)))
-        .when(Boolean(badge), (el) => el.child(div().flex_none().max_w(110).truncate().text_size(10).text_color(t.muted)
-          .border(1).border_color(t.border).rounded(4).px(5).py(1).tooltip(badge).child(badge)))
+        .when(Boolean(badge), (el) => el.child(h_flex().h(18).items_center().flex_none().max_w(110).text_size(10).text_color(t.muted)
+          .border(1).border_color(t.border).rounded(4).px(5).tooltip(badge)
+          .child(div().min_w(0).truncate().child(badge))))
         .when(Boolean(chip), (el) => el.child(h_flex().flex_1().min_w(0).gap(4).items_center()
           .child(chip).when(Boolean(shell), (row) => row.child(shell))))
         .when(task.subs.length > 0, (el) => el.child(

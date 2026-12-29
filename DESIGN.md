@@ -101,9 +101,9 @@ are not tasks: they have no file state, so the cards move nothing, open no
 detail dialog and write nothing. The click split mirrors the attention
 economy: clicking a card quick-looks the agent in a nearly full-window
 overlay — cheap, in-place, impossible to misclick into navigation — while
-an explicit **→** button performs the committal jump. The same rule governs
-task cards: a task with a living agent *is* its terminal right now, so the
-click peeks there and a **detail** button carries the traditional dialog.
+an explicit **→** button jumps to the agent. Task cards always open their
+detail dialog. The agent link opens Peek and the adjacent shell button
+opens the terminal tab directly.
 The file remains the single write medium; the live world is only ever
 overlaid, never blended in.
 
