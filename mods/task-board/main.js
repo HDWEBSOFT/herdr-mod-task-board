@@ -289,6 +289,9 @@ export default class TaskBoard extends View {
       // No props() calls in init — everything comes from the passed props.
       this.ntProjectsList = nt.projects ?? [];
       const validPref = nt.preferred && nt.projects.some((x) => `${x.machine}|${x.root}` === nt.preferred) ? nt.preferred : null;
+      // The column the task will be written into. Comes from the column the
+      // quick-capture button was clicked in; the header button defaults it.
+      this.ntCol = ["Backlog", "Next", "Doing"].includes(nt.col) ? nt.col : "Next";
       // The last explicit choice is the default next time — people dispatch
       // to the same project far more often than they roam. Persisted beats
       // the contextual guess; either way the entry must still exist.
@@ -763,8 +766,26 @@ export default class TaskBoard extends View {
       }));
   }
 
+  // Quick-capture inside the column, Trello-style: a quiet outline button,
+  // full width. It rides the top when the list is long enough that the
+  // bottom is a scroll away, otherwise it appends after the last card.
+  // Clicking it targets creation at this column — that is the whole point
+  // of putting it here rather than in the header.
+  colAddBtn(t, colName) {
+    return h_flex().h(26).rounded(6).flex_none().items_center().justify_center().gap(5).cursor_pointer()
+      .text_size(11).text_color(t.dim)
+      .border(1).border_color(t.border)
+      .hover((x) => x.bg(t.hover).text_color(t.muted))
+      .tooltip(`Create a task — it lands in ${colName}`)
+      .on_click((e, cx) => { cx.stop_propagation(); this.openNewTask(colName); })
+      .child("＋ New task");
+  }
+
   column(t, col, now) {
     const color = t[COLORS[col.name]] ?? t.dim;
+    // Creation makes sense where new work enters: Backlog/Next/Doing.
+    // Blocked is a state you move into, Done/Cancelled are endings.
+    const addable = ["Backlog", "Next", "Doing"].includes(col.name);
     return v_flex().flex_1().max_w(420).min_w(0).min_h(0).gap(4).rounded(10).bg(t.canvas).border(1).border_color(t.border).p(6)
       .child(h_flex().px(4).h(24).gap(7).flex_none().items_center()
         .child(div().size(8).rounded_full().bg(color))
@@ -773,6 +794,7 @@ export default class TaskBoard extends View {
       .child(h_flex().w_full().flex_1().min_w(0).min_h(0).items_stretch()
         .child(v_flex().flex_1().min_w(0).h_full().overflow_y_scrollbar()
           .child(v_flex().w_full().min_w(0).items_stretch().gap(6)
+            .when(addable && col.tasks.length >= 6, (el) => el.child(this.colAddBtn(t, col.name)))
             .children((() => {
               // Render cost is bounded by a 50ms frame budget in the shell — a column
               // that renders every card it has (Done grows forever) eventually
@@ -787,7 +809,8 @@ export default class TaskBoard extends View {
               const shown = expanded ? sorted : sorted.slice(0, CAP);
               return shown.map((item) => this.card(t, item.task, col.name, now, item.badge, item.machine, item.root, item.spaceId, item.priority));
             })())
-            .when(col.tasks.length === 0, (el) => el.child(div().p(8).text_size(11.5).text_color(t.dim).child("—")))
+            .when(addable && col.tasks.length < 6, (el) => el.child(this.colAddBtn(t, col.name)))
+            .when(col.tasks.length === 0 && !addable, (el) => el.child(div().p(8).text_size(11.5).text_color(t.dim).child("—")))
             .when(!this.expandedCols?.has(col.name) && col.tasks.length > 15, (el) => el.child(
               h_flex().id(`col-more-${col.name}`).mx(2).h(24).rounded(6).flex_none().items_center().justify_center().cursor_pointer()
                 .text_size(11).text_color(t.dim).hover((x) => x.bg(t.hover))
@@ -1277,11 +1300,15 @@ export default class TaskBoard extends View {
 
     const kw = (s, col) => div().flex_none().font_semibold().text_color(t[col] ?? t.foreground).child(s);
     const tx = (s) => div().flex_none().child(s);
+    const colName = this.ntCol ?? "Next";
+    const colKw = kw(colName, COLORS[colName] ?? "idle");
     const hintParts = target === "new"
-      ? [tx("Task saved to"), kw("Next", "idle"), tx("→ a new agent moves it to"), kw("Doing", "working")]
+      ? colName === "Doing"
+        ? [tx("Written straight into"), colKw, tx("— the new agent picks it up there")]
+        : [tx("Task saved to"), colKw, tx("→ a new agent moves it to"), kw("Doing", "working")]
       : target === "none"
-        ? [tx("Saved to"), kw("Next", "idle"), tx("only — start later with ▶ on the card")]
-        : [tx("Saved to"), kw("Next", "idle"), tx(`for ${target.split("/").pop()} — they pick it up when free`)];
+        ? [tx("Saved to"), colKw, tx("only — start later with ▶ on the card")]
+        : [tx("Saved to"), colKw, tx(`for ${target.split("/").pop()} — they pick it up when free`)];
 
     // Field label: capitalized, semibold — the dialog reads as a form, not a
     // scratch pad. The hint stays small and dim beside it.
@@ -1542,15 +1569,16 @@ export default class TaskBoard extends View {
   }
 
   ntGenPrompt(nt) {
+    const col = this.ntCol ?? "Next";
     const pj = this.ntProjects().find((x) => `${x.machine}|${x.root}` === this.ntProject) ?? nt.projects[0];
     const title = (this.ntTitle?.value() ?? "").trim() || "(untitled task)";
     const notes = (this.ntNotes?.value() ?? "").trim();
     const ctxBlock = notes ? `\n\nContext the user wrote into the task notes:\n${notes}` : "";
     if ((this.ntTarget ?? "new") === "new") {
-      return `A task has been created for you under ## Next in .tasks.md at this project's root: "${title}". Read it, move it to ## Doing with started: now and agent: your terminal id ($HC_TERMINAL_ID), then do the work and keep the file current per your instructions.${ctxBlock}`;
+      return `A task has been created for you under ## ${col} in .tasks.md at this project's root: "${title}". Read it, move it to ## Doing with started: now and agent: your terminal id ($HC_TERMINAL_ID), then do the work and keep the file current per your instructions.${ctxBlock}`;
     }
     if (this.ntTarget === "none") return "";
-    return `You have been assigned a task in .tasks.md at this project's root: "${title}" — it is under ## Next with your agent id. When you finish your current work, move it to Doing with started: now and do it. Context is in the task's notes.${ctxBlock}`;
+    return `You have been assigned a task in .tasks.md at this project's root: "${title}" — it is under ## ${col} with your agent id. When you finish your current work, move it to Doing with started: now and do it. Context is in the task's notes.${ctxBlock}`;
   }
 
   // Regenerate the prompt only while the user hasn't customized it — once
@@ -1564,7 +1592,7 @@ export default class TaskBoard extends View {
     }
   }
 
-  openNewTask() {
+  openNewTask(col = null) {
     const snap = this.snap ?? {};
     const tracked = (snap.projects ?? []).map((x) => ({ machine: x.machine ?? null, root: x.root, name: x.name, spaceId: x.spaceId, spaceName: x.spaceName, fresh: false, priority: projectPriority(x) }));
     const fresh = (snap.untracked ?? []).map((x) => ({ machine: x.machine ?? null, root: x.root, name: x.name, spaceId: x.spaceId, spaceName: x.spaceName, fresh: true, priority: "med" }));
@@ -1602,7 +1630,7 @@ export default class TaskBoard extends View {
       frame: "none",
       width: 880,
       height: 0.88,
-      props: { newTask: { projects, agents: agentsList, preferred } },
+      props: { newTask: { projects, agents: agentsList, preferred, col } },
     });
   }
 
@@ -1683,7 +1711,7 @@ export default class TaskBoard extends View {
       if (!prompt) return this.ntError = "prompt is empty";
       if (!this.ntWritten) {
         const w = await this.createTaskInFile({
-          machine: pj.machine, root: pj.root, col: "Next", title, notes, priority,
+          machine: pj.machine, root: pj.root, col: this.ntCol ?? "Next", title, notes, priority,
         });
         if (w.error) return this.ntError = w.error;
         this.ntWritten = written;
@@ -1700,7 +1728,7 @@ export default class TaskBoard extends View {
     }
 
     if (target === "none") {
-      const w = await this.createTaskInFile({ machine: pj.machine, root: pj.root, col: "Next", title, notes, priority });
+      const w = await this.createTaskInFile({ machine: pj.machine, root: pj.root, col: this.ntCol ?? "Next", title, notes, priority });
       if (w.error) return this.ntError = w.error;
       return { ok: true };
     }
@@ -1709,7 +1737,7 @@ export default class TaskBoard extends View {
     const bare = target.split("/").pop();
     if (!this.ntWritten) {
       const w = await this.createTaskInFile({
-        machine: pj.machine, root: pj.root, col: "Next",
+        machine: pj.machine, root: pj.root, col: this.ntCol ?? "Next",
         title, notes, priority, agent: bare,
       });
       if (w.error) return this.ntError = w.error;
