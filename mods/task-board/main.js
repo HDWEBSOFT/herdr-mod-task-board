@@ -37,9 +37,9 @@ function typeColor(t, key) {
 function typeTitleBadge(t, key) {
   const color = typeColor(t, key);
   return h_flex().size(18).flex_none().items_center().justify_center().rounded_full()
-    .bg(color + "24").border(1).border_color(color + "80")
+    .bg(color + "38").border(1).border_color(color)
     .tooltip(TYPE_LABEL[key])
-    .child(svg(`mods/task-board/${TYPE_ICON[key]}.svg`).size(13).flex_none().text_color(color));
+    .child(svg(`mods/task-board/${TYPE_ICON[key]}.svg`).size(11).flex_none().text_color(color));
 }
 // taskType: canonical key or null — unknown values are preserved in the file
 // but treated as untyped everywhere.
@@ -829,8 +829,9 @@ export default class TaskBoard extends View {
     const detail = pb.detail;
     const machine = detail && (detail.machine || "This computer");
     const words = { working: "working", blocked: "needs you", done: "finished", idle: "idle" };
-    const btn = (id, text, action) => div().id(id).px(8).py(2).rounded(5).text_color(t.muted).cursor_pointer()
+    const btn = (id, text, action, tip = null) => div().id(id).px(8).py(2).rounded(5).text_color(t.muted).cursor_pointer()
       .hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .when(Boolean(tip), (el) => el.tooltip(tip))
       .on_click(action)
       .child(text);
     const pic = agentAppIcon(k?.program, 14, t);
@@ -847,14 +848,16 @@ export default class TaskBoard extends View {
         .child(div().min_w(0).truncate().text_size(11).text_color(t.muted).child(machine))))
       .when(Boolean(parent), (el) => el.child(div().truncate().text_color(t.dim).child(`from ${parent.name || parent.address}`)))
       .child(div().flex_1())
-      .child(h_flex().flex_none().items_center().gap(3).text_size(11).text_color(t.blocked)
-        .child(div().font_weight(700).child("Don’t press Esc"))
-        .child(div().child("— it can interrupt the agent. Use × to close.")))
-      .when(homePane || Boolean(space), (el) => el.child(btn("tb-peek-go", homePane ? "↗ go to" : "↗ keep", (e, cx) => {
+      .child(h_flex().flex_none().h(20).px(6).rounded_full().items_center()
+        .bg(t.blocked + "1F").border(1).border_color(t.blocked + "66")
+        .text_size(10.5).font_semibold().text_color(t.blocked)
+        .tooltip("Esc goes to the agent and can interrupt it. Use × close instead.")
+        .child("Esc unsafe"))
+      .when(homePane || Boolean(space), (el) => el.child(btn("tb-peek-go", "↗ open", (e, cx) => {
         cx.stop_propagation();
         this.goToShell(terminal, homePane?.pane, space, detail?.detailOverlay ? [detail.detailOverlay, overlay] : [overlay]);
-      })))
-      .child(btn("tb-peek-close", "✕", () => closeOverlay(overlay)));
+      }, homePane ? "Open this terminal in its workspace tab" : "Give this terminal a workspace tab and open it")))
+      .child(btn("tb-peek-close", "× close", () => closeOverlay(overlay), "Close this quick look"));
   }
 
   // A Doing/Blocked task with no `agent:` line is not silently ownerless: say
@@ -1048,13 +1051,23 @@ export default class TaskBoard extends View {
     const terminal = target?.agent?.address ?? target?.term?.address;
     const pane = terminal && (this._fleet?.panesList ?? panes()).find((x) => x.terminal === terminal);
     const shellSpace = terminal && !pane ? this.peekKeepSpace(terminal, target.agent?.parent ?? target.term?.parent) : null;
-    const shellBtn = terminal && this.shellButton(t, terminal, pane?.pane, shellSpace);
-    const peekBtn = terminal && h_flex().h(18).px(4).flex_none().items_center().rounded(5)
-      .border(1).border_color(t.border).text_color(t.dim)
-      .cursor_pointer().hover((x) => x.bg(t.hover).text_color(t.foreground).border_color(t.dim))
-      .tooltip("Peek the shell in a popup — quick look without leaving the board")
-      .on_click((e, cx) => { cx.stop_propagation(); bigPeek(this, terminal); })
-      .child(svg("mods/workspace-chrome/monitor.svg").size(12).flex_none());
+    // Bare icons, one quiet style for both — compact rows cannot spend width
+    // on bordered buttons. External-link means the popup quick-look, the
+    // terminal glyph means jumping to the shell itself.
+    const iconBtn = (tip, icon, fn) => div().flex_none().px(2).py(1).rounded(4).cursor_pointer()
+      .text_color(t.dim)
+      .hover((x) => x.bg(t.hover).text_color(t.foreground))
+      .tooltip(tip)
+      .on_click(fn)
+      .child(svg(icon).size(12).flex_none());
+    const peekBtn = terminal && iconBtn(
+      "Peek the shell in a popup — quick look without leaving the board",
+      "mods/task-board/icon-peek.svg",
+      (e, cx) => { cx.stop_propagation(); bigPeek(this, terminal); });
+    const shellBtn = terminal && (pane || shellSpace) && iconBtn(
+      "Open the shell itself",
+      "mods/task-board/icon-shell.svg",
+      (e, cx) => { cx.stop_propagation(); this.goToShell(terminal, pane?.pane, shellSpace, []); });
     const hasSignals = Boolean(dotColor) || overdueMs > 0 || task.subs.length > 0 || Boolean(place) || Boolean(terminal);
     const tt = taskType(task);
     const prefix = tt && Object.values(TYPE_EMOJI).find((e) => task.title.startsWith(e + " "));
