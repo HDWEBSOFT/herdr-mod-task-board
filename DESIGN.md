@@ -83,6 +83,35 @@ guessing ownership. If a live session exists in the same project, it is shown
 only as a nearest-session navigation pointer — never as the task's owner, and
 never written back into the file.
 
+
+## The agents lens overlays the live world, read-only
+
+Section 5 reconciles the two worlds from the file's side; the agents lens is
+the same reconciliation seen from the live side. A separate agent board made
+the user choose where to look — the split attention was the problem, not the
+information. So live agents overlay the task columns directly: `working` in
+Doing, `blocked` in Blocked, `done` in Done, and `idle` in a virtual Idle
+column the lens adds to the board. The mapping is the honest one — a blocked
+agent *is* work that cannot proceed without you, which is what the Blocked
+column means. Incidentally, "blocked" and "needs you" are one status with
+two names (technical and human); no new state exists or is needed.
+
+The lens is read-only by design, and this is what keeps it honest. Agents
+are not tasks: they have no file state, so the cards move nothing, open no
+detail dialog and write nothing — clicking one only focuses the agent. The
+file remains the single write medium; the live world is only ever overlaid,
+never blended in.
+
+Two display rules follow from the attention hierarchy. First, prominence
+must fall as attention falls: working/blocked/done render as full cards
+because they say something now, while idle agents — most of a real fleet,
+most of the time — collapse to one-line rows, or they would become the
+board's largest noise source. Second, a live agent never vanishes: in Herdr
+`done` means "finished while unseen" and becomes `idle` once looked at, so
+hiding idle makes clicking a card delete it from the board. Idle therefore
+always has a home column; an agent leaves the board only when its terminal
+closes.
+
 ## 6. Attention is the product
 
 The board's value is the quality of attention it enables — and correct state

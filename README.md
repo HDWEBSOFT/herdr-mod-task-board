@@ -61,6 +61,15 @@ reasoning behind all of this is in [DESIGN.md](DESIGN.md).
 - **Live agent links.** A task with `agent: macmini/t7` shows the agent's
   live status dot and current title. Click it to jump straight to that
   agent's terminal — even on another machine.
+- **Live agents in the columns.** Turn on the **Agents** filter toggle and
+  your running agents overlay the board itself: working agents top the
+  Doing column, agents waiting for you top Blocked, freshly finished ones
+  sit in Done, and everything resting collects as slim one-line rows in a
+  virtual **Idle** column. The cards are read-only — click one and you are
+  looking at that agent, even on another machine. No status moves, no task
+  edits, no dialogs: the lens is a live overlay, never a write path, and a
+  live agent never vanishes from the board — it only changes columns or
+  disappears when its terminal closes.
 - **Timing at a glance.** `started 2h ago`, `eta 17:00 · in 3h` (red when
   overdue), and `took 3h 20m` for finished work — computed from the file's
   timestamps.
