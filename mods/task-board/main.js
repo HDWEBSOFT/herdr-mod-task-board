@@ -785,11 +785,13 @@ export default class TaskBoard extends View {
             if (text === e || text.startsWith(e + " ")) { leadEmoji = e; text = text.slice(e.length).trimStart(); break; }
           }
           const shown = tt ? TYPE_EMOJI[tt] : leadEmoji;
-          // items_start, not items_baseline: baseline alignment follows the
-          // LAST line of a wrapping title, dropping the icon beside line two.
-          return h_flex().flex_1().min_w(0).gap(5).items_start()
-            .when(Boolean(shown), (el) => el.child(div().flex_none().text_size(11).pt(2).child(shown)))
-            .child(div().flex_1().min_w(0).font_medium().text_color(t.foreground).child(text));
+          // Truly inline: the emoji leads the title string itself, so a
+          // wrapping title flows full-width from line two on. A separate
+          // block element (however small) eats the left column for every
+          // line. gpui text is single-style, so inline costs the size
+          // difference — flow wins.
+          return div().flex_1().min_w(0).font_medium().text_color(t.foreground)
+            .child(shown ? `${shown} ${text}` : text);
         })())
         .child(this.cardCopy(t, task, machine, badge)))
       .when(Boolean(timing), (el) => el.child(timing))
