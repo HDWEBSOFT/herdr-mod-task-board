@@ -500,12 +500,11 @@ function openSingletonOverlay(owner, kind, spec) {
 }
 
 // The board's quick-look, nearly the whole window: the same composition as the
-// shell's terminal.peek — the shipped peek mod's bar (identity, ↗ go to/keep,
-// ✕ close) over the terminal itself — because the shell's own peek is fixed at
-// 80% and mods cannot retune it. The terminal reflows to fill the frame, the
-// overlay closes itself when the terminal ends, and the bar's ✕/click-beside
-// close it. One at a time: a fresh look replaces the previous one.
-function bigPeek(owner, address) {
+// shell's terminal.peek, but with a task-board bar because go-to from a peek
+// opened by the detail dialog must close that dialog too. The terminal reflows
+// to fill the frame, the overlay closes itself when the terminal ends, and the
+// bar's ✕/click-beside close only the peek. One at a time per owner.
+function bigPeek(owner, address, detail = null) {
   openSingletonOverlay(owner, "BigPeek", {
     kind: "dialog",
     width: 0.92,
@@ -513,7 +512,7 @@ function bigPeek(owner, address) {
     layout: {
       type: "column",
       children: [
-        { type: "block", size: { px: 34 }, content: { mod: "peek", props: { terminal: address } } },
+        { type: "block", size: { px: 34 }, content: { mod: "task-board", props: { peekBar: { terminal: address, detail } } } },
         { type: "block", content: { terminal: address } },
       ],
     },
@@ -542,6 +541,7 @@ export default class TaskBoard extends View {
     // here meant every overlay branch never ran: no input states, no focus
     // handle — dialogs rendered their fallbacks and nothing was typeable.
     _props = props() ?? _props ?? {};
+    if (_props?.peekBar) return;
     if (_props?.setup) {
       this.snap = { projects: _props.setup.projects ?? [], untracked: _props.setup.untracked ?? [] };
       this.installState = {};
@@ -771,10 +771,84 @@ export default class TaskBoard extends View {
     return finish(cands[0]);
   }
 
+  openAgentLink(addr, kind, nav = null) {
+    if (nav?.detailOverlay) {
+      bigPeek(this, addr, nav);
+      return;
+    }
+    if (kind === "agent") run("agent.focus", { terminal: addr });
+    else bigPeek(this, addr);
+  }
+
+  peekKeepSpace(terminal, parent) {
+    const machine = terminal?.includes("/") ? terminal.split("/")[0] : null;
+    const all = spaces();
+    const shown = all.find((s) => s.active) ?? all[0];
+    if ((shown?.machine ?? null) === machine) return shown;
+    const there = all.filter((s) => (s.machine ?? null) === machine);
+    if (there.length < 2) return there[0];
+    const allPanes = panes();
+    const allTerminals = terminals();
+    const seen = new Set();
+    while (parent && !seen.has(parent)) {
+      seen.add(parent);
+      const tab = allPanes.find((p) => p.terminal === parent)?.tab;
+      const space = there.find((s) => s.tabs.some((c) => c.id === tab));
+      if (space) return space;
+      parent = allTerminals.find((x) => x.address === parent)?.parent;
+    }
+    return there[0];
+  }
+
+  goToShell(terminal, pane, space, overlays) {
+    if (space && !space.active) run("space.select", { id: space.id });
+    if (pane) run("pane.focus", { pane });
+    else run("terminal.keep", { terminal });
+    for (const id of overlays) closeOverlay(id);
+  }
+
+  peekBarView(t, pb) {
+    const terminal = pb.terminal;
+    const k = terminals().find((x) => x.address === terminal);
+    const a = agents().find((x) => x.address === terminal);
+    const st = a?.status ?? k?.status ?? null;
+    const homePane = panes().find((p) => p.terminal === terminal);
+    const parent = k?.parent ? terminals().find((x) => x.address === k.parent) : null;
+    const space = homePane ? null : this.peekKeepSpace(terminal, k?.parent);
+    const label = a?.pane_name || a?.title || k?.name || k?.template || k?.program?.name || terminal;
+    const overlay = props()?.overlay;
+    const detail = pb.detail;
+    const machine = detail && (detail.machine || "This computer");
+    const words = { working: "working", blocked: "needs you", done: "finished", idle: "idle" };
+    const btn = (id, text, action) => div().id(id).px(8).py(2).rounded(5).text_color(t.muted).cursor_pointer()
+      .hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .on_click(action)
+      .child(text);
+    const pic = agentAppIcon(k?.program, 14, t);
+    return h_flex().size_full().px(12).gap(8).items_center().rounded_t(8).bg(t.surface).border_b(1).border_color(t.border).text_size(12)
+      .child(div().w(12).flex_none().text_color(t[st] ?? t.dim).child(st === "idle" ? "○" : st ? "●" : "·"))
+      .when(Boolean(pic), (el) => el.child(pic))
+      .child(div().min_w(0).truncate().font_semibold().text_color(t.foreground).child(label.replace(/^[^\p{L}\p{N}]+/u, "")))
+      .when(Boolean(st), (el) => el.child(div().flex_none().text_color(t[st] ?? t.dim).child(words[st] ?? st)))
+      .when(Boolean(detail?.project), (el) => el.child(h_flex().flex_none().max_w(150).gap(4).items_center().tooltip(detail.project)
+        .child(svg("mods/task-board/icon-project.svg").size(12).flex_none().text_color(t.working))
+        .child(div().min_w(0).truncate().text_size(11).text_color(t.muted).child(detail.project))))
+      .when(Boolean(machine), (el) => el.child(h_flex().flex_none().max_w(130).gap(4).items_center().tooltip(machine)
+        .child(svg("mods/task-board/icon-machine.svg").size(12).flex_none().text_color(t.accent))
+        .child(div().min_w(0).truncate().text_size(11).text_color(t.muted).child(machine))))
+      .when(Boolean(parent), (el) => el.child(div().truncate().text_color(t.dim).child(`from ${parent.name || parent.address}`)))
+      .child(div().flex_1())
+      .when(homePane || Boolean(space), (el) => el.child(btn("tb-peek-go", homePane ? "↗ go to" : "↗ keep", (e, cx) => {
+        cx.stop_propagation();
+        this.goToShell(terminal, homePane?.pane, space, detail?.detailOverlay ? [detail.detailOverlay, overlay] : [overlay]);
+      })))
+      .child(btn("tb-peek-close", "✕", () => closeOverlay(overlay)));
+  }
+
   // A Doing/Blocked task with no `agent:` line is not silently ownerless: say
   // so, and offer the nearest live project session only as a navigation pointer.
   // The file remains the source of truth; clicking never assigns the task.
-  missingAgentChip(t, machine, root, onJump = null) {
+  missingAgentChip(t, machine, root, nav = null) {
     const near = this.closestLive(machine, root);
     if (!near) {
       return h_flex().flex_1().min_w(0).gap(5).items_center().text_size(10.5).text_color(t.dim)
@@ -794,16 +868,15 @@ export default class TaskBoard extends View {
       .tooltip(`No agent is recorded in .tasks.md — nearest live ${near.kind} in this project: ${what}. Click to focus them; this does not assign the task.`)
       .on_click((_e, cx) => {
         cx.stop_propagation();
-        if (near.kind === "agent") run("agent.focus", { terminal: addr }); else bigPeek(this, addr);
-        if (near.kind === "agent") onJump?.(cx);
+        this.openAgentLink(addr, near.kind, nav);
       })
       .child(div().flex_none().size(6).rounded_full().bg(t.dim))
       .child(div().truncate().child(`unassigned · nearest ${short}`));
   }
 
-  agentChip(t, task, machine, root, colName = null, onJump = null) {
+  agentChip(t, task, machine, root, colName = null, nav = null) {
     if (!task.meta.agent) {
-      return (colName === "Doing" || colName === "Blocked") ? this.missingAgentChip(t, machine, root, onJump) : null;
+      return (colName === "Doing" || colName === "Blocked") ? this.missingAgentChip(t, machine, root, nav) : null;
     }
     const r = this.resolveAgent(task.meta.agent, machine);
     if (!r) return null;
@@ -826,8 +899,7 @@ export default class TaskBoard extends View {
         .tooltip(`${r.ref} ended — nearest live ${near.kind} in this project: ${what}. Click to focus.`)
         .on_click((_e, cx) => {
           cx.stop_propagation();
-          if (near.kind === "agent") run("agent.focus", { terminal: addr }); else bigPeek(this, addr);
-          if (near.kind === "agent") onJump?.(cx);
+          this.openAgentLink(addr, near.kind, nav);
         })
         .child(div().flex_none().size(6).rounded_full().bg(t.dim))
         .child(div().truncate().child(`${r.ref} · ended → ${short}`));
@@ -839,8 +911,8 @@ export default class TaskBoard extends View {
         .bg(t.raised).rounded(5).px(6).h(20)
         .text_color(t.muted)
         .hover((s) => s.text_color(t.foreground))
-        .tooltip(`Focus ${label} · ${a.status}`)
-        .on_click((_e, cx) => { cx.stop_propagation(); run("agent.focus", { terminal: a.address }); onJump?.(cx); })
+        .tooltip(`${nav?.detailOverlay ? "Peek" : "Focus"} ${label} · ${a.status}`)
+        .on_click((_e, cx) => { cx.stop_propagation(); this.openAgentLink(a.address, "agent", nav); })
         .child(div().flex_none().size(6).rounded_full().bg(t[a.status] ?? t.dim))
         .child(div().truncate().child(label.replace(/^[^\p{L}\p{N}]+/u, "").slice(0, 60)));
     }
@@ -856,7 +928,7 @@ export default class TaskBoard extends View {
       .bg(t.raised).rounded(5).px(6).h(20)
       .hover((s) => s.text_color(t.muted))
       .tooltip(`${ref} ended — its shell still holds the final output. Click to read it; ↻ Restart below spawns a fresh agent to pick the task back up`)
-      .on_click((_e, cx) => { cx.stop_propagation(); bigPeek(this, k.address); })
+      .on_click((_e, cx) => { cx.stop_propagation(); bigPeek(this, k.address, nav); })
       .child(div().flex_none().size(6).rounded_full().bg(t.dim))
       .child(div().truncate().child(`${ref} · ended`));
   }
@@ -2746,20 +2818,30 @@ export default class TaskBoard extends View {
     const currentTitle = this.detailTitle ?? d.title;
     const dd = { ...d, title: currentTitle };
     const fakeTask = { title: currentTitle, meta: d.meta ?? {}, notes: d.notes ?? [], subs: d.subs ?? [] };
-    const chip = this.agentChip(t, fakeTask, d.machine, d.root, d.col, () => closeOverlay(props().overlay));
+    const chip = this.agentChip(t, fakeTask, d.machine, d.root, d.col, { detailOverlay: props().overlay, project: d.project ?? d.root?.split(/[\\/]/).filter(Boolean).pop(), machine: d.machine });
     // Where the session physically lives: the tab (and space) holding the
     // agent's pane — locating the session is half the reason to open the
     // detail at all. Null when the agent has no pane (sub-agent, dead).
     let locText = null;
-    if (d.meta?.agent) {
-      const lr = this.resolveAgent(d.meta.agent, d.machine);
-      const laddr = lr?.kind === "agent" ? lr.agent.address : lr?.kind === "terminal" ? lr.term?.address : null;
-      const hit = laddr ? panes().find((x) => x.terminal === laddr) : null;
+    let shellButton = null;
+    if (chip) {
+      const lr = d.meta?.agent ? this.resolveAgent(d.meta.agent, d.machine) : null;
+      const target = lr && lr.kind !== "dead" ? lr : this.closestLive(d.machine, d.root);
+      const terminal = target?.agent?.address ?? target?.term?.address;
+      const hit = terminal ? panes().find((p) => p.terminal === terminal) : null;
+      const space = terminal && !hit ? this.peekKeepSpace(terminal, target.agent?.parent ?? target.term?.parent) : null;
       if (hit) {
         for (const sp of spaces()) {
           const tb = sp.tabs.find((x) => x.id === hit.tab);
           if (tb) { locText = `“${tb.name}” · ${sp.name}`; break; }
         }
+      }
+      if (hit || space) {
+        shellButton = div().h(20).px(5).flex_none().rounded(5).text_size(10.5).text_color(t.muted)
+          .cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
+          .tooltip("Open shell tab")
+          .on_click((e, cx) => { cx.stop_propagation(); this.goToShell(terminal, hit?.pane, space, [props().overlay]); })
+          .child("↗ shell");
       }
     }
     const timing = this.timingLine(t, fakeTask, d.col, Date.now());
@@ -2973,7 +3055,8 @@ export default class TaskBoard extends View {
       .when(Boolean(this.priorityError), (el) => el.child(div().flex_none().text_size(10.5).text_color(t.blocked).child(this.priorityError)))
       .when(Boolean(this.typeError), (el) => el.child(div().flex_none().text_size(10.5).text_color(t.blocked).child(this.typeError)))
       .when(Boolean(chip) || Boolean(locText), (el) => el.child(h_flex().gap(8).items_center().flex_none()
-        .when(Boolean(chip), (el2) => el2.child(h_flex().flex_none().min_w(0).child(chip)))
+        .when(Boolean(chip), (el2) => el2.child(h_flex().min_w(0).child(chip)))
+        .when(Boolean(shellButton), (el2) => el2.child(shellButton))
         .when(Boolean(locText), (el2) => el2.child(div().flex_none().max_w(220).truncate().text_size(10.5).text_color(t.dim)
           .tooltip("The tab and space this task's session lives in")
           .child(locText)))))
@@ -3576,6 +3659,8 @@ export default class TaskBoard extends View {
       };
       this._nearestCache = new Map();
     }
+    const pb = props()?.peekBar;
+    if (pb) return this.peekBarView(t, pb);
     const d = props()?.detail;
     if (d) return this.detailView(t, d);
     const nt = props()?.newTask;
