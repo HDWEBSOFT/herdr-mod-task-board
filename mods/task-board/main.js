@@ -508,8 +508,8 @@ function openSingletonOverlay(owner, kind, spec) {
 function bigPeek(owner, address) {
   openSingletonOverlay(owner, "BigPeek", {
     kind: "dialog",
-    width: 0.97,
-    height: 0.97,
+    width: 0.92,
+    height: 0.92,
     layout: {
       type: "column",
       children: [
