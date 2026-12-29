@@ -1,6 +1,7 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, Textarea, TextareaState, Input, InputState, Popover } from "gpui-base";
 import { agents, terminals, panes, spaces, run, theme, checking, window, readTextFile, writeTextFile, exec, appHome, home, hc, props, openOverlay, closeOverlay, layout } from "herdr";
+import { URL } from "url";
 
 // TaskBoard: renders every project's `.tasks.md` as an aggregated kanban.
 // Format spec: tasks-md.md in this mod folder (installed to
@@ -139,6 +140,43 @@ function parseProjectMeta(text) {
     if (m) meta[m[1]] = m[2].trim();
   }
   return meta;
+}
+
+const SOURCE_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const SOURCE_FIELDS = {
+  source: ["Project URL", "HTTPS project URL, without credentials or query parameters"],
+  scope: ["Scope", "Which work matters to this project?"],
+  statuses: ["Statuses", "Optional · comma-separated, e.g. Backlog, Todo"],
+  labels: ["Labels", "Optional · comma-separated"],
+  interval: ["Scan interval", "1h (default)"],
+};
+
+function sourceHeader(text) {
+  const end = text.search(/^[\t ]*##[\t ]+/m);
+  return end === -1 ? text : text.slice(0, end);
+}
+
+function sourceSettings(header) {
+  const meta = parseProjectMeta(header);
+  const prefix = "suggest-source-";
+  return Object.keys(meta).filter((key) => key.startsWith(prefix)).map((key) => key.slice(prefix.length)).filter((id) => SOURCE_ID.test(id))
+    .map((id) => ({ id, values: Object.fromEntries(Object.keys(SOURCE_FIELDS).map((field) => [field, meta[`suggest-${field}-${id}`] ?? ""])) }));
+}
+
+function editSourceHeader(header, id, values, newline) {
+  const lines = values ? Object.entries(values).filter(([key, value]) => value && (key !== "interval" || value !== "1h"))
+    .map(([key, value]) => `- suggest-${key}-${id}: ${value}${newline}`).join("") : "";
+  const keys = Object.keys(SOURCE_FIELDS).join("|");
+  const pattern = new RegExp(`^[\\t ]*[-*][\\t ]+suggest-(?:${keys})-${id}[\\t ]*:[^\\r\\n]*(?:\\r?\\n|$)`, "gm");
+  let found = false;
+  const updated = header.replace(pattern, () => {
+    if (found) return "";
+    found = true;
+    return lines;
+  });
+  if (found || !lines) return updated;
+  const gap = !header || header.endsWith(newline + newline) ? "" : header.endsWith("\n") ? newline : newline + newline;
+  return header + gap + lines + newline;
 }
 
 function parseTasks(text) {
@@ -305,6 +343,7 @@ export default class TaskBoard extends View {
       this.snap = { projects: _props.setup.projects ?? [], untracked: _props.setup.untracked ?? [] };
       this.installState = {};
       this.copiedAt = {};
+      this.handle = cx.focus_handle();
       return;
     }
     if (_props?.history) {
@@ -734,14 +773,30 @@ export default class TaskBoard extends View {
       .on_click(() => this.openDetail(task, colName, machine, badge, root, spaceId, null, pri))
       .when(Boolean(tooltip), (el) => el.tooltip(wrapTip(tooltip)))
       .child(h_flex().gap(6).items_start()
-        .child(div().flex_1().min_w(0).font_medium().text_color(t.foreground).child(task.title))
+        .child((() => {
+          // The type shows exactly once on a card: at the title, slightly
+          // smaller than the text. It is synthesized from metadata — the
+          // literal emoji prefix in the file is stripped from display so the
+          // two never double, and a type emoji the owner typed by hand gets
+          // the same treatment because it reads as the same claim.
+          const tt = taskType(task);
+          let text = task.title, leadEmoji = null;
+          for (const e of Object.values(TYPE_EMOJI)) {
+            if (text === e || text.startsWith(e + " ")) { leadEmoji = e; text = text.slice(e.length).trimStart(); break; }
+          }
+          const shown = tt ? TYPE_EMOJI[tt] : leadEmoji;
+          // items_start, not items_baseline: baseline alignment follows the
+          // LAST line of a wrapping title, dropping the icon beside line two.
+          return h_flex().flex_1().min_w(0).gap(5).items_start()
+            .when(Boolean(shown), (el) => el.child(div().flex_none().text_size(11).pt(2).child(shown)))
+            .child(div().flex_1().min_w(0).font_medium().text_color(t.foreground).child(text));
+        })())
         .child(this.cardCopy(t, task, machine, badge)))
       .when(Boolean(timing), (el) => el.child(timing))
       // Status row: read-only facts about the task. Actions live on their own
       // row below — mixing the two overflowed narrow columns and clipped
       // controls mid-label, which read as broken rather than dense.
       .child(h_flex().gap(8).items_center().flex_wrap()
-        .when(Boolean(taskType(task)), (el) => el.child(this.statusPill(t, TYPE_EMOJI[taskType(task)], typeColor(t, taskType(task)), `Type: ${TYPE_LABEL[taskType(task)]} — the nature of the work`)))
         .when(pri !== "med", (el) => el.child(this.statusPill(t, PRIORITY_LABEL[pri], priColor, `Task priority: ${PRIORITY_LABEL[pri]}`)))
         .when(Boolean(badge), (el) => el.child(div().flex_none().max_w(110).truncate().text_size(10).text_color(t.muted)
           .border(1).border_color(t.border).rounded(4).px(5).py(1).tooltip(badge).child(badge)))
@@ -825,10 +880,13 @@ export default class TaskBoard extends View {
     return h_flex().h(26).p(1).rounded(7).flex_none().self_start().items_center().gap(1)
       .border(1).border_color(t.border).bg(t.canvas)
       .when(Boolean(tip), (el) => el.tooltip(tip))
-      .children(PRIORITY_LEVELS.map((id) => {
+      .children(PRIORITY_LEVELS.map((id, i) => {
         const on = cur === id;
         const color = enabled ? (t[PRIORITY_COLOR[id]] ?? t.dim) : t.dim;
-        return h_flex().h(22).px(7).rounded(5).flex_none().items_center().gap(4)
+        const seg = h_flex().h(22).px(7).flex_none().items_center().gap(4);
+        if (i === 0) seg.rounded_l(5);
+        else if (i === PRIORITY_LEVELS.length - 1) seg.rounded_r(5);
+        return seg
           .text_size(10.5).text_color(color)
           .when(on, (el) => el.bg(color + "1F").font_semibold())
           .when(enabled, (el) => el.cursor_pointer().hover((x) => x.bg(t.hover))
@@ -845,10 +903,16 @@ export default class TaskBoard extends View {
     return h_flex().h(26).p(1).rounded(7).flex_none().self_start().items_center().gap(1)
       .border(1).border_color(t.border).bg(t.canvas)
       .when(Boolean(tip), (el) => el.tooltip(tip))
-      .children(TYPE_KEYS.map((id) => {
+      .children(TYPE_KEYS.map((id, i) => {
         const on = current === id;
         const color = enabled ? typeColor(t, id) : t.dim;
-        return h_flex().h(22).px(6).rounded(5).flex_none().items_center().gap(4)
+        // Only the end selections round, and only their outward corners —
+        // a rounded lozenge floating mid-strip reads as a separate pill,
+        // breaking the segmented silhouette.
+        const seg = h_flex().h(22).px(6).flex_none().items_center().gap(4);
+        if (i === 0) seg.rounded_l(5);
+        else if (i === TYPE_KEYS.length - 1) seg.rounded_r(5);
+        return seg
           .text_size(10.5).text_color(color)
           .when(on, (el) => el.bg(color + "1F").font_semibold())
           .when(enabled, (el) => el.cursor_pointer().hover((x) => x.bg(t.hover))
@@ -856,6 +920,45 @@ export default class TaskBoard extends View {
             .on_click((e, cx) => { cx.stop_propagation(); pick(on ? null : id, cx); cx.notify(); }))
           .child(`${TYPE_EMOJI[id]} ${id}`);
       }));
+  }
+
+  // In the detail header the segmented control's always-visible four choices
+  // are not worth their width: the dot and label already tell the level at a
+  // glance, so a compact dropdown carries the same immediate write. Mirrors
+  // moveDD's chrome, anchored right because the trigger is flush right.
+  priorityDD(t, current, pick) {
+    const cur = PRIORITY_LEVELS.includes(current) ? current : "med";
+    const open = this.openDD === "pri";
+    const color = t[PRIORITY_COLOR[cur]] ?? t.dim;
+    const trigger = h_flex().h(24).px(9).rounded(6).flex_none().items_center().gap(5).cursor_pointer()
+      .text_size(11).text_color(color)
+      .border(1).border_color(open ? t.accent : t.border)
+      .when(open, (el) => el.bg(t.selected))
+      .hover((x) => x.bg(t.hover))
+      .tooltip("Task priority — writes .tasks.md immediately")
+      .child(div().flex_none().size(7).rounded_full().bg(color))
+      .child(cur)
+      .child(div().flex_none().text_size(8).text_color(t.dim).child("▾"));
+    const panel = v_flex().w(130).p(4).gap(1)
+      .bg(t.raised).border(1).border_color(t.border).rounded(8)
+      .children(PRIORITY_LEVELS.map((id) => {
+        const on = id === cur;
+        const c = t[PRIORITY_COLOR[id]] ?? t.dim;
+        return h_flex().h(24).px(8).rounded(5).flex_none().items_center().gap(6).cursor_pointer()
+          .text_size(11).text_color(on ? c : t.muted)
+          .when(on, (el) => el.bg(t.selected))
+          .hover((x) => x.bg(t.hover))
+          .on_click((e, cx) => { cx.stop_propagation(); this.openDD = null; pick(id, cx); cx.notify(); })
+          .child(div().flex_none().size(7).rounded_full().bg(c))
+          .child(div().flex_1().min_w(0).truncate().child(id))
+          .when(on, (el) => el.child(div().flex_none().text_size(9).text_color(t.dim).child("●")));
+      }));
+    return Popover.new("fdd-pri")
+      .open(open)
+      .anchor("bottom_right")
+      .on_open_change((o, cx) => { this.openDD = o ? "pri" : null; cx.notify(); })
+      .trigger(trigger)
+      .content(panel);
   }
 
   // Quick-capture inside the column, Trello-style: a quiet outline button,
@@ -2167,6 +2270,21 @@ export default class TaskBoard extends View {
     const dd = { ...d, title: currentTitle };
     const fakeTask = { title: currentTitle, meta: d.meta ?? {}, notes: d.notes ?? [], subs: d.subs ?? [] };
     const chip = this.agentChip(t, fakeTask, d.machine, d.root, d.col);
+    // Where the session physically lives: the tab (and space) holding the
+    // agent's pane — locating the session is half the reason to open the
+    // detail at all. Null when the agent has no pane (sub-agent, dead).
+    let locText = null;
+    if (d.meta?.agent) {
+      const lr = this.resolveAgent(d.meta.agent, d.machine);
+      const laddr = lr?.kind === "agent" ? lr.agent.address : lr?.kind === "terminal" ? lr.term?.address : null;
+      const hit = laddr ? panes().find((x) => x.terminal === laddr) : null;
+      if (hit) {
+        for (const sp of spaces()) {
+          const tb = sp.tabs.find((x) => x.id === hit.tab);
+          if (tb) { locText = `“${tb.name}” · ${sp.name}`; break; }
+        }
+      }
+    }
     const timing = this.timingLine(t, fakeTask, d.col, Date.now());
     const colColor = t[{ Backlog: "dim", Next: "idle", Doing: "working", Blocked: "blocked", Done: "done" }[d.col] ?? "dim"] ?? t.dim;
     const links = taskLinks(fakeTask);
@@ -2311,37 +2429,32 @@ export default class TaskBoard extends View {
           .hover((x) => x.text_color(t.foreground)).tooltip("Close (Esc)")
           .on_click(close).child("✕")))
       .when(Boolean(this.titleError), (el) => el.child(div().flex_none().text_size(10.5).text_color(t.blocked).child(this.titleError)))
-      // Classification rows pair each editable control with the fact it
-      // belongs with: priority with workflow state, type with time. Facts
-      // anchor the left edge in a fixed-width truncation zone; the labeled
-      // controls anchor the right edge — both ends flush, the space between
-      // intentional. Control left edges stagger by design: right-flush is
-      // the alignment the person asked for.
-      .when(Boolean(d.root), (el) => el.child(v_flex().flex_none().gap(6)
-        .child(h_flex().gap(10).items_center().flex_none()
-          .child(h_flex().gap(6).items_center().flex_none().w(168).overflow_hidden()
-            .child(div().flex_none().size(8).rounded_full().bg(colColor))
-            .child(div().flex_none().text_size(11.5).text_color(t.foreground).child(d.col))
-            .when(Boolean(d.project), (el2) => el2.child(div().flex_none().min_w(0).truncate().text_size(11).text_color(t.dim)
-              .child(`${d.project}${d.machine ? ` · ${d.machine}` : ""}`))))
-          .child(div().flex_1().min_w(8))
-          .child(div().flex_none().text_size(11).text_color(t.dim).child("Priority"))
-          .child(this.priorityGroup(t, curPriority, pickPriority, true, "Task priority — writes .tasks.md immediately")))
-        .child(h_flex().gap(10).items_center().flex_none()
-          .child(div().flex_none().w(168).overflow_hidden()
-            .when(Boolean(timing), (el2) => el2.child(timing)))
-          .child(div().flex_1().min_w(8))
-          .child(div().flex_none().text_size(11).text_color(t.dim).child("Type"))
-          .child(this.typeGroup(t, curType, pickType, true, "Nature of the work — writes .tasks.md immediately; untyped is normal")))))
-      .when(Boolean(this.priorityError), (el) => el.child(div().flex_none().text_size(10.5).text_color(t.blocked).child(this.priorityError)))
-      .when(Boolean(this.typeError), (el) => el.child(div().flex_none().text_size(10.5).text_color(t.blocked).child(this.typeError)))
-      .when(!d.root, (el) => el.child(h_flex().gap(8).items_center().flex_none()
+      // Facts first — the read-only scan row: workflow state clustered left,
+      // timing pinned right, both edges anchored. Then the editing row:
+      // type flush left, priority dropdown flush right, no labels — the
+      // controls read as what they are.
+      .child(h_flex().gap(8).items_center().flex_none()
         .child(div().flex_none().size(8).rounded_full().bg(colColor))
         .child(div().flex_none().text_size(11.5).text_color(t.foreground).child(d.col))
-        .when(Boolean(d.project), (el2) => el2.child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim)
-          .child(`${d.project}${d.machine ? ` · ${d.machine}` : ""}`)))))
-      .when(!d.root && Boolean(timing), (el) => el.child(timing))
-      .when(Boolean(chip), (el) => el.child(h_flex().flex_none().child(chip)))
+        .when(Boolean(d.project), (el) => el.child(h_flex().gap(4).items_center().flex_none().max_w(150)
+          .child(svg("mods/task-board/icon-project.svg").size(11).flex_none().text_color(t.working))
+          .child(div().flex_none().min_w(0).truncate().text_size(11).text_color(t.dim).child(d.project))))
+        .when(Boolean(d.machine), (el) => el.child(h_flex().gap(4).items_center().flex_none().max_w(130)
+          .child(svg("mods/task-board/icon-machine.svg").size(11).flex_none().text_color(t.accent))
+          .child(div().flex_none().min_w(0).truncate().text_size(11).text_color(t.dim).child(d.machine))))
+        .child(div().flex_1().min_w(8))
+        .when(Boolean(timing), (el) => el.child(timing)))
+      .when(Boolean(d.root), (el) => el.child(h_flex().gap(10).items_center().flex_none()
+        .child(this.typeGroup(t, curType, pickType, true, "Nature of the work — writes .tasks.md immediately; untyped is normal"))
+        .child(div().flex_1().min_w(8))
+        .child(this.priorityDD(t, curPriority, pickPriority))))
+      .when(Boolean(this.priorityError), (el) => el.child(div().flex_none().text_size(10.5).text_color(t.blocked).child(this.priorityError)))
+      .when(Boolean(this.typeError), (el) => el.child(div().flex_none().text_size(10.5).text_color(t.blocked).child(this.typeError)))
+      .when(Boolean(chip) || Boolean(locText), (el) => el.child(h_flex().gap(8).items_center().flex_none()
+        .when(Boolean(chip), (el2) => el2.child(h_flex().flex_none().min_w(0).child(chip)))
+        .when(Boolean(locText), (el2) => el2.child(div().flex_none().max_w(220).truncate().text_size(10.5).text_color(t.dim)
+          .tooltip("The tab and space this task's session lives in")
+          .child(locText)))))
       .child(secs)
       .child(h_flex().gap(8).items_center().flex_none().pt(2)
         .child(this.detailCopyBtn(t, "dall", d.raw, "Copy all (markdown)"))
@@ -2504,7 +2617,148 @@ export default class TaskBoard extends View {
     });
   }
 
+  loadSourceSetup(s, cx) {
+    s.busy = true;
+    s.error = s.notice = null;
+    s.draft = s.removing = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const text = await readTextFile(s.path, { on: s.machine });
+        if (text == null) throw new Error("The task file was not found. Reopen Setup after tracking the project.");
+        if (!text.trim()) throw new Error("Add a # Tasks heading to the empty file, then reload it.");
+        s.header = sourceHeader(text);
+        s.project.meta = parseProjectMeta(s.header);
+      } catch (e) {
+        s.header = null;
+        s.error = e.message;
+      } finally {
+        s.busy = false;
+        cx.notify();
+      }
+    });
+  }
+
+  saveSourceSetup(s, cx, removeId = null) {
+    if (s.busy || s.header == null) return;
+    const draft = s.draft;
+    const id = removeId ?? draft.id ?? draft.key.value().trim();
+    let values = null;
+    s.error = s.notice = null;
+    if (!removeId) {
+      values = Object.fromEntries(Object.entries(draft.inputs).map(([key, input]) => [key, input.value().replace(/\s+/g, " ").trim()]));
+      const reject = (message) => { s.error = message; cx.notify(); };
+      if (id.length > 48 || !SOURCE_ID.test(id)) return reject("Use a source ID with lowercase letters, digits and hyphens, e.g. orders-api (up to 48 characters).");
+      if (!draft.id && editSourceHeader(s.header, id, null, "\n") !== s.header) return reject("That source ID is already used in this project.");
+      let url;
+      try { url = new URL(values.source); } catch { }
+      if (!/^https:\/\/[^/@]+(?:\/|$)/i.test(values.source) || !url?.hostname || /[?#\s\\]/.test(values.source)) {
+        return reject("Enter the HTTPS project URL without login details, query parameters or a fragment.");
+      }
+      if (!values.scope) return reject("Enter what this project should look for in the source.");
+      if (values.interval && !/^[1-9]\d*[mhd]$/.test(values.interval)) return reject("Use a positive interval like 30m, 2h or 1d, or leave it blank for 1h.");
+    }
+    s.busy = true;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const text = await readTextFile(s.path, { on: s.machine });
+        if (text == null || !text.trim()) throw new Error("The task file is missing or empty. Nothing was saved.");
+        const header = sourceHeader(text);
+        if (header !== s.header) throw new Error("The project header changed. Reload the file before saving again.");
+        const next = editSourceHeader(header, id, values, text.includes("\r\n") ? "\r\n" : "\n");
+        if (next !== header) {
+          const body = text.slice(header.length);
+          if (!s.machine) await writeTextFile(s.path, next + body, text);
+          else {
+            // Include the first column heading so the edit ends at the metadata boundary.
+            const boundary = body.slice(0, body.indexOf("\n") + 1) || body;
+            const r = await hc(["file", "edit", "--on", s.machine, `--old=${header + boundary}`, `--new=${next + boundary}`, s.path]);
+            if (r.code !== 0) throw new Error("Couldn't save the header on the project machine. Reload to check the file and try again.");
+          }
+        }
+        s.header = next;
+        s.project.meta = parseProjectMeta(next);
+        s.draft = s.removing = null;
+        s.notice = removeId ? "Source removed." : "Source saved. No job was scheduled.";
+      } catch (e) {
+        s.error = e.message;
+      } finally {
+        s.busy = false;
+        cx.notify();
+      }
+    });
+  }
+
+  sourceSetupView(t, s) {
+    const button = (label, action, primary = false) => h_flex().flex_none().h(25).px(8).rounded(6).items_center()
+      .text_size(11).border(1).border_color(primary && !s.busy ? t.accent : t.border)
+      .text_color(s.busy ? t.dim : primary ? t.accent_foreground : t.foreground)
+      .when(primary && !s.busy, (el) => el.bg(t.accent))
+      .when(!s.busy, (el) => el.cursor_pointer().hover((x) => primary ? x.opacity(0.88) : x.bg(t.hover)))
+      .on_click((e, cx) => { cx.stop_propagation(); if (!s.busy) action(cx); }).child(label);
+    const edit = (source, cx) => {
+      s.error = s.notice = s.removing = null;
+      const draft = {
+        id: source?.id ?? null,
+        key: source ? null : InputState.new({ placeholder: "e.g. orders-api" }),
+        inputs: Object.fromEntries(Object.entries(SOURCE_FIELDS).map(([field, [, placeholder]]) => [field,
+          InputState.new({ value: source?.values[field] || (field === "interval" ? "1h" : ""), placeholder })])),
+      };
+      s.draft = draft;
+      cx.notify();
+      cx.timer.after(150, () => { if (s.draft === draft) (draft.key ?? draft.inputs.source).focus(); });
+    };
+    const field = (label, input) => v_flex().flex_none().gap(3)
+      .child(div().text_size(11).font_semibold().text_color(t.muted).child(label))
+      .child(Input.new(input).h(27).px(8).rounded(6).border(1).border_color(t.input).bg(t.canvas).text_color(t.foreground));
+    const draft = s.draft;
+    const sources = s.header == null ? [] : sourceSettings(s.header);
+    const content = v_flex().flex_1().min_h(0).gap(8).px(2).overflow_y_scrollbar().mode("hover");
+    if (draft) {
+      content.child(draft.id
+        ? div().flex_none().text_size(11).text_color(t.muted).child(`Editing ${draft.id}`)
+        : field("Source ID", draft.key));
+      content.children(Object.entries(SOURCE_FIELDS).map(([key, [label]]) => field(label, draft.inputs[key])));
+    } else if (s.header != null) {
+      if (!sources.length) content.child(div().text_size(11).text_color(t.muted).child("No sources configured for this project."));
+      content.children(sources.slice(0, s.limit).map((source) => v_flex().flex_none().gap(4).p(8).rounded(6).bg(t.canvas).border(1).border_color(t.border)
+        .child(h_flex().gap(6).items_center()
+          .child(div().flex_1().min_w(0).truncate().font_semibold().text_size(12).text_color(t.foreground).child(source.id))
+          .child(div().flex_none().text_size(11).text_color(t.dim).child(source.values.interval || "1h"))
+          .child(button("Edit", (cx) => edit(source, cx)))
+          .child(button(s.removing === source.id ? "Confirm removal" : "Remove", (cx) => {
+            if (s.removing === source.id) this.saveSourceSetup(s, cx, source.id);
+            else { s.removing = source.id; cx.notify(); }
+          })))
+        .child(div().text_size(11).text_color(t.muted).child(source.values.source))
+        .when(Boolean(source.values.scope), (el) => el.child(div().text_size(11).text_color(t.dim).child(source.values.scope)))));
+      if (sources.length > s.limit) content.child(button("Show more", (cx) => { s.limit += 15; cx.notify(); }));
+    }
+    return div().size_full().bg(t.background).p(16).rounded(10).border(1).border_color(t.border).track_focus(this.handle)
+      .child(v_flex().size_full().min_h(0).gap(10)
+        .child(h_flex().flex_none().gap(8).items_center()
+          .child(button("Back to setup", (cx) => { this.sourceSetup = null; cx.notify(); }))
+          .child(div().flex_1().min_w(0).truncate().text_size(15).font_semibold().text_color(t.foreground).child(`Suggestion sources — ${s.project.name}`))
+          .child(button("Close", () => closeOverlay(props().overlay))))
+        .child(v_flex().flex_none().gap(3).p(8).rounded(6).bg(t.canvas).border(1).border_color(t.border)
+          .child(div().text_size(11).font_semibold().text_color(t.foreground).child(`Saves to ${s.machine || "this computer"}`))
+          .child(div().text_size(11).text_color(t.muted).child(s.path))
+          .child(div().text_size(10.5).text_color(t.dim).child("Only source settings are saved here. This editor does not connect, fetch tasks or schedule jobs.")))
+        .child(content)
+        .when(Boolean(s.error || s.notice || s.busy), (el) => el.child(div().flex_none().text_size(11)
+          .text_color(s.error ? t.blocked : t.muted).child(s.error || s.notice || "Working…")))
+        .child(h_flex().flex_none().gap(8).items_center()
+          .child(div().flex_1())
+          .when(Boolean(s.error), (el) => el.child(button(draft ? "Reload and discard draft" : "Reload file", (cx) => this.loadSourceSetup(s, cx))))
+          .when(Boolean(draft), (el) => el
+            .child(button("Cancel", (cx) => { s.draft = s.error = null; cx.notify(); }))
+            .child(button("Save source", (cx) => this.saveSourceSetup(s, cx), true)))
+          .when(!draft && s.header != null, (el) => el.child(button("Add source", (cx) => edit(null, cx), true)))));
+  }
+
   setupView(t) {
+    if (this.sourceSetup) return this.sourceSetupView(t, this.sourceSetup);
     const close = (e, cx) => { cx.stop_propagation(); closeOverlay(props().overlay); };
     return div().size_full().bg(t.background).p(16).rounded(10).border(1).border_color(t.border)
       .child(v_flex().size_full().min_h(0).gap(10)
@@ -2552,11 +2806,21 @@ export default class TaskBoard extends View {
     const pkey = `${info.machine}|${info.root}`;
     const state = this.installState[pkey];
     const taskCount = info.columns.reduce((m, c) => m + c.tasks.length, 0);
+    const hasSources = Object.keys(info.meta ?? {}).some((key) => key.startsWith("suggest-source-"));
     const armed = state === "arm-uninstall";
     return h_flex().gap(6).items_center().flex_none()
       .child(div().text_size(11.5).text_color(t.foreground).child(info.name))
       .when(Boolean(info.machine), (el) => el.child(div().text_size(9.5).text_color(t.dim).child(info.machine)))
       .child(div().text_size(10.5).text_color(t.dim).child(`${taskCount} task${taskCount === 1 ? "" : "s"}`))
+      .when(!state, (el) => el.child(h_flex().h(20).px(7).rounded(5).flex_none().items_center().cursor_pointer()
+        .text_size(10.5).border(1).border_color(t.border).text_color(t.foreground).hover((x) => x.bg(t.hover))
+        .tooltip(`Manage suggestion sources for ${info.root}/.tasks.md`)
+        .on_click((e, cx) => {
+          cx.stop_propagation();
+          this.sourceSetup = { project: info, machine: info.machine ?? null, path: `${info.root}/.tasks.md`, header: null, limit: 15 };
+          this.loadSourceSetup(this.sourceSetup, cx);
+        })
+        .child("Sources")))
       .when(state === "uninstalled", (el) => el.child(div().text_size(10.5).text_color(t.done).child("✓ uninstalled")))
       .when(state === "busy", (el) => el.child(div().text_size(10.5).text_color(t.dim).child("working…")))
       .when(Boolean(state) && state !== "uninstalled" && state !== "busy" && !armed, (el) => el.child(
@@ -2568,14 +2832,14 @@ export default class TaskBoard extends View {
           .tooltip(armed ? "Click again to confirm" : "Remove .tasks.md, the instruction line and the git-exclude entry")
           .on_click((e, cx) => {
             cx.stop_propagation();
-            if (!armed && taskCount > 0) {
+            if (!armed && (taskCount > 0 || hasSources)) {
               this.installState[pkey] = "arm-uninstall";
               cx.notify();
               return;
             }
             cx.spawn(async (cx) => { await this.uninstall(info, cx); });
           })
-          .child(armed ? `remove ${taskCount} task${taskCount === 1 ? "" : "s"} + file — confirm?` : "× uninstall")));
+          .child(armed ? `remove file${hasSources ? " + sources" : ""}${taskCount ? ` + ${taskCount} task${taskCount === 1 ? "" : "s"}` : ""} — confirm?` : "× uninstall")));
   }
 
   untrackedRow(t, info) {
