@@ -11,6 +11,25 @@ import { agents, terminals, panes, spaces, run, theme, checking, window, readTex
 const ORDER = ["Backlog", "Next", "Doing", "Blocked", "Done", "Cancelled"];
 const COLORS = { Backlog: "dim", Next: "idle", Doing: "working", Blocked: "blocked", Done: "done", Cancelled: "dim" };
 const PRIORITY_LEVELS = ["critical", "high", "med", "low"];
+// Task types — the nature of the work (tasks-md.md). Optional metadata:
+// untyped is normal. The emoji is title decoration only — never parsed.
+const TYPE_KEYS = ["dev", "analysis", "plan", "docs", "chore"];
+const TYPE_LABEL = { dev: "Development", analysis: "Analysis", plan: "Planning", docs: "Documentation", chore: "Chore" };
+const TYPE_EMOJI = { dev: "🛠", analysis: "🔍", plan: "📋", docs: "📝", chore: "🧹" };
+// Identity hues, not theme tokens — same tradeoff the workspace violet makes:
+// solarized values stay legible on both light and dark surfaces, while dev and
+// chore ride theme tokens because blue-is-primary and gray-is-neutral everywhere.
+const TYPE_COLOR = { dev: "accent", analysis: "#6c71c4", plan: "#b58900", docs: "#2aa198", chore: "dim" };
+function typeColor(t, key) {
+  const c = TYPE_COLOR[key] ?? "dim";
+  return c.startsWith("#") ? c : (t[c] ?? t.dim);
+}
+// taskType: canonical key or null — unknown values are preserved in the file
+// but treated as untyped everywhere.
+function taskType(task) {
+  const v = (task.meta?.type ?? "").trim().toLowerCase();
+  return TYPE_KEYS.includes(v) ? v : null;
+}
 const PRIORITY_LABEL = { critical: "Critical", high: "High", med: "Med", low: "Low" };
 const PRIORITY_COLOR = { critical: "blocked", high: "working", med: "dim", low: "dim" };
 
@@ -693,6 +712,7 @@ export default class TaskBoard extends View {
       // row below — mixing the two overflowed narrow columns and clipped
       // controls mid-label, which read as broken rather than dense.
       .child(h_flex().gap(8).items_center().flex_wrap()
+        .when(Boolean(taskType(task)), (el) => el.child(this.statusPill(t, TYPE_EMOJI[taskType(task)], typeColor(t, taskType(task)), `Type: ${TYPE_LABEL[taskType(task)]} — the nature of the work`)))
         .when(pri !== "med", (el) => el.child(this.statusPill(t, PRIORITY_LABEL[pri], priColor, `Task priority: ${PRIORITY_LABEL[pri]}`)))
         .when(Boolean(badge), (el) => el.child(div().flex_none().max_w(110).truncate().text_size(10).text_color(t.muted)
           .border(1).border_color(t.border).rounded(4).px(5).py(1).tooltip(badge).child(badge)))
@@ -1032,6 +1052,86 @@ export default class TaskBoard extends View {
     const r = await hc(args);
     if (r?.code !== undefined && r.code !== 0) {
       return { error: `priority write failed: ${(r.stderr ?? r.stdout ?? "").trim().slice(0, 120) || `exit ${r.code}`}` };
+    }
+    return { ok: true };
+  }
+
+  // Write or clear the task's type line. Canonical position is right after
+  // the priority line when one exists, otherwise first in the metadata zone —
+  // mirroring how setTaskPriority anchors its own edits. null clears.
+  async setTaskType(d, type) {
+    if (type !== null && !TYPE_KEYS.includes(type)) return { error: "unknown type" };
+    const path = `${d.root}/.tasks.md`;
+    let text;
+    try { text = await readTextFile(path, { on: d.machine ?? null }); } catch { text = null; }
+    if (text == null) return { error: ".tasks.md not found" };
+    const newline = text.includes("\r\n") ? "\r\n" : "\n";
+    const lines = text.split(/\r?\n/);
+    const idx = lines.findIndex((l) => l.replace(/\s+$/, "") === `### ${d.title}`);
+    if (idx === -1) return { error: "task not found — moved or renamed?" };
+    const heading = lines[idx];
+
+    let metaEnd = idx + 1;
+    while (metaEnd < lines.length && /^[-*]\s+\w[\w-]*\s*:/.test(lines[metaEnd].trim())) metaEnd++;
+    let typeIdx = -1, priorityIdx = -1;
+    for (let i = idx + 1; i < metaEnd; i++) {
+      const m = /^[-*]\s+(\w[\w-]*)\s*:/.exec(lines[i].trim());
+      if (m?.[1] === "type" && typeIdx === -1) typeIdx = i;
+      if (m?.[1] === "priority" && priorityIdx === -1) priorityIdx = i;
+    }
+
+    let oldText, newText;
+    if (typeIdx !== -1) {
+      const cur = lines[typeIdx].split(/:(.*)/)[1]?.trim().toLowerCase();
+      if (type === null) {
+        // Clearing: the line and its newline leave; the anchor includes the
+        // line before it so the edit still names this task's metadata zone.
+        const seg = lines.slice(idx, typeIdx + 1);
+        oldText = seg.join(newline) + newline;
+        newText = lines.slice(idx, typeIdx).join(newline) + (typeIdx > idx + 1 ? newline : "");
+        if (typeIdx === idx + 1) {
+          // Type was the first meta line: anchor heading + type line (+ EOL).
+          oldText = `${heading}${newline}${lines[typeIdx]}${newline}`;
+          newText = `${heading}${newline}`;
+        }
+      } else {
+        if (cur === type) return { ok: true };
+        const seg = lines.slice(idx, typeIdx + 1);
+        const replaced = [...seg];
+        replaced[replaced.length - 1] = `- type: ${type}`;
+        oldText = seg.join(newline);
+        newText = replaced.join(newline);
+      }
+    } else {
+      if (type === null) return { ok: true };
+      const targetLine = `- type: ${type}`;
+      // Insert after the priority line when present, else before the first
+      // metadata line, else right under the heading.
+      if (priorityIdx !== -1) {
+        const seg = lines.slice(idx, priorityIdx + 1);
+        oldText = seg.join(newline);
+        newText = [...seg, targetLine].join(newline);
+      } else {
+        const first = lines[idx + 1];
+        if (first !== undefined && /^[-*]\s+\w[\w-]*\s*:/.test(first.trim())) {
+          oldText = `${heading}${newline}${first}`;
+          newText = `${heading}${newline}${targetLine}${newline}${first}`;
+        } else if (first !== undefined) {
+          oldText = `${heading}${newline}`;
+          newText = `${heading}${newline}${targetLine}${newline}`;
+        } else {
+          oldText = heading;
+          newText = `${heading}${newline}${targetLine}`;
+        }
+      }
+    }
+
+    const args = ["file", "edit"];
+    if (d.machine) args.push("--on", d.machine);
+    args.push("--old", oldText, "--new", newText, path);
+    const r = await hc(args);
+    if (r?.code !== undefined && r.code !== 0) {
+      return { error: `type write failed: ${(r.stderr ?? r.stdout ?? "").trim().slice(0, 120) || `exit ${r.code}`}` };
     }
     return { ok: true };
   }
@@ -2454,16 +2554,18 @@ export default class TaskBoard extends View {
     if (fc.s && !projects.some((x) => spaceKey(x) === fc.s)) { fc = { ...fc, s: null, p: null }; fcDirty = true; }
     if (fc.p && !projects.some((x) => projKey(x) === fc.p)) { fc = { ...fc, p: null }; fcDirty = true; }
     if (fc.pri !== null && !PRIORITY_LEVELS.includes(fc.pri)) { fc = { ...fc, pri: null }; fcDirty = true; }
+    if (fc.t && !TYPE_KEYS.includes(fc.t)) { fc = { ...fc, t: null }; fcDirty = true; }
     if (fcDirty) localStorage.setItem("taskboard.filter2", JSON.stringify(fc));
     const pickCascade = (kind, key) => {
       if (kind === "m") fc = { ...fc, m: key, s: null, p: null };
       else if (kind === "s") fc = { ...fc, s: key, p: null };
       else if (kind === "pri") fc = { ...fc, pri: key };
+      else if (kind === "t") fc = { ...fc, t: key };
       else fc = { ...fc, p: key };
       localStorage.setItem("taskboard.filter2", JSON.stringify(fc));
     };
     const resetFilters = () => {
-      fc = { m: null, s: null, p: null, pri: null };
+      fc = { m: null, s: null, p: null, pri: null, t: null };
       localStorage.setItem("taskboard.filter2", JSON.stringify(fc));
     };
 
@@ -2604,13 +2706,22 @@ export default class TaskBoard extends View {
       })),
     ];
     const priorityControl = this.filterDD(t, "pri", fc.pri ? `Priority: ${PRIORITY_LABEL[fc.pri]}` : "Priority", fc.pri !== null, priorityItems, (k) => pickCascade("pri", k));
+    const typeItems = [
+      { key: null, label: "All types", on: !fc.t },
+      ...TYPE_KEYS.map((id) => ({
+        key: id, label: `${TYPE_EMOJI[id]} ${TYPE_LABEL[id]}`, on: fc.t === id,
+        dot: typeColor(t, id),
+      })),
+    ];
+    const typeControl = this.filterDD(t, "typ", fc.t ? `${TYPE_EMOJI[fc.t]} ${TYPE_LABEL[fc.t]}` : "Type", Boolean(fc.t), typeItems, (k) => pickCascade("t", k));
 
     const filterRow = h_flex().min_h(26).flex_none().items_center().gap(6)
       .child(this.filterDD(t, "m", fc.m === null ? "All machines" : fc.m || "this computer", fc.m !== null, machineItems, (k) => pickCascade("m", k)))
       .child(this.filterDD(t, "s", fc.s ? spaceNames.get(fc.s) ?? "workspace" : "All workspaces", Boolean(fc.s), spaceItems, (k) => pickCascade("s", k)))
       .child(this.filterDD(t, "p", curProj?.name ?? "All projects", Boolean(fc.p), projItems, (k) => pickCascade("p", k)))
       .child(priorityControl)
-      .when(fc.m !== null || Boolean(fc.s) || Boolean(fc.p) || fc.pri !== null, (el) => el.child(h_flex().id("filter-reset").h(24).px(8).rounded(6).flex_none().items_center().cursor_pointer()
+      .child(typeControl)
+      .when(fc.m !== null || Boolean(fc.s) || Boolean(fc.p) || fc.pri !== null || Boolean(fc.t), (el) => el.child(h_flex().id("filter-reset").h(24).px(8).rounded(6).flex_none().items_center().cursor_pointer()
         .text_size(11).text_color(t.dim)
         .hover((x) => x.bg(t.hover).text_color(t.foreground))
         .tooltip("Show every machine, workspace, project and priority again")
@@ -2640,7 +2751,7 @@ export default class TaskBoard extends View {
           const bucket = byCol.get(col.name);
           for (const task of col.tasks) {
             const pri = taskPriority(task, x);
-            if ((!fc.pri || pri === fc.pri) && matches(task)) bucket.tasks.push({ task, badge: multi ? x.name : null, machine: x.machine, root: x.root, spaceId: x.spaceId, priority: pri });
+            if ((!fc.pri || pri === fc.pri) && (!fc.t || taskType(task) === fc.t) && matches(task)) bucket.tasks.push({ task, badge: multi ? x.name : null, machine: x.machine, root: x.root, spaceId: x.spaceId, priority: pri });
           }
         }
       }
