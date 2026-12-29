@@ -164,6 +164,24 @@ in the assignment itself.
   context for attention, never a column, agent assignment or automatic
   ordering rule. The short-lived top-level project `priority:` line remains
   readable as a legacy fallback for old files, but nothing writes it now.
+- **Task type classifies the work; the emoji is its decoration.** A task may
+  carry `type:` in its metadata — `dev`, `analysis`, `plan`, `docs`, `chore` —
+  the nature of the work, not its artifact (fixing a bug is still `dev`).
+  The metadata line is the only source of truth, exactly like priority; the
+  emoji that may lead the title is a rendering of it, never parsed. Untyped
+  is a normal state, not a missing one — no default is invented at creation,
+  because a wrong guess is worse than none. Unknown values are preserved in
+  the file but render as untyped: forward compatibility for free. The split
+  exists because the two readings diverge in exactly one place — the moment
+  the type *changes* — and there the decoration must follow or it lies. So
+  editing the type rewrites the leading emoji through the rename path, with
+  one hard rule: only known type emojis are ever touched. A leading symbol
+  that is not a type emoji is the owner's own decoration and stays even when
+  it collides visually with the type system. The plain-text world is why the
+  emoji exists at all: `.tasks.md` must remain meaningful when read raw, in
+  grep output, in an agent prompt — places no badge renderer reaches. The
+  cost (title bytes, a rewrite on type change) is paid deliberately for
+  recognition that survives plain-text transport.
 - **Dialogs draw their own chrome.** Every overlay opens with `frame: "none"`
   and the root element carries the background, rounding and border. The
   platform frame composited its square background past its own rounded
