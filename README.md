@@ -73,9 +73,9 @@ reasoning behind all of this is in [DESIGN.md](DESIGN.md).
 - **Timing at a glance.** `started 2h ago`, `eta 17:00 · in 3h` (red when
   overdue), and `took 3h 20m` for finished work — computed from the file's
   timestamps.
-- **Nothing leaves your machines.** The board reads each file through the
-  herdr-core connection Herdr already has to that machine — no copies, no
-  sync, no network beyond that.
+- **Local task files stay on their machines.** The board reads files through
+  the existing herdr-core connection. It does not upload or sync them to a
+  tracker. The optional Monday Preview makes a read request only when clicked.
 
 ## Install the mod
 
@@ -167,8 +167,28 @@ and save to unlink it. Neither changing nor removing a source edits the
 `.env` file. An old connection record can remain unreferenced.
 
 There is no `.tasks-setup.md`. Do not put tokens in the task file or URL.
-This editor does not open the `.env` file, fetch issues, run agents, create
-tasks, or install a scheduled job.
+Saving settings does not open the `.env` file, fetch items or schedule a job.
+
+### Preview a Monday source
+
+Use the HTTPS account board link (`<account>.monday.com/boards/<id>`) for a
+classic Monday board. A view link selects the board, not its saved view
+filters. On the project machine, keep a private file outside the repo (owned
+by your account, mode `600`) with one literal `MONDAY_API_TOKEN` entry.
+Prefer a token with the `boards:read` scope and access to that board.
+Set **Environment file** to its absolute path, save, then click **Preview**
+on that source. The project machine needs Python 3 on macOS or Linux.
+
+Preview takes one sample of up to 50 active items and shows at most 10 matches.
+It compares exact names against status columns and tags/dropdowns: any of the
+saved statuses and any of the saved labels match when both filters are set.
+It marks an item **Already linked** if that Monday item link is in `ref:` or
+notes in the local task file. A sample with no matches may not cover the whole
+board. The task selection prompt is shown for manual review, not sent to AI.
+
+The board ID is the only project value sent to Monday. The connector sends
+the token directly to Monday in the authorization header, not through Herdr.
+Results only appear in the dialog: no tracker edits, Backlog changes, or cron jobs.
 
 ## How it finds projects
 

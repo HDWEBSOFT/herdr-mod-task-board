@@ -250,9 +250,9 @@ roll-up rule across the siblings, conflict resolution for concurrent edits,
 credentials, retry semantics — an integration engine — and it would still be
 wrong often enough to need constant correction. The value is in the
 navigation and the context: click through, read the item, come back. If a
-deeper integration is ever built it is an opt-in bridge with explicit field
-ownership and previews before any write, designed as its own project — the
-board itself stays file-first and provider-agnostic.
+deeper integration is built it must be an opt-in bridge with explicit
+field ownership and previews before any write. The task file stays
+file-first and provider-agnostic.
 
 References are read-only in the board: the detail dialog surfaces absolute
 http(s) URLs found in a task's `ref:` metadata or notes as clickable links
@@ -261,6 +261,13 @@ task's timestamped audit lines as a separate ACTIVITY section so freeform
 notes and durable history don't drown each other. There is no schema change
 and no provider-specific URL guessing from bare ids like `monday-123` —
 a reference is a URL or it is just text.
+
+The optional Monday source Preview is separate from these task links. A
+click runs one fixed read query on the project machine, where the private
+token file lives. The mod only receives a bounded sample; it compares links
+locally and does not send the task file or prompt to the tracker. This checks
+connection and filters, not AI relevance. It neither stores results nor
+writes to either system.
 
 ## 11. Deferred and rejected
 

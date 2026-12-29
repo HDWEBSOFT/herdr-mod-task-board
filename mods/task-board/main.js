@@ -161,6 +161,114 @@ const SOURCE_FIELDS = {
   interval: ["Scan interval", "1h", "Leave blank for 1h. Use m, h or d, e.g. 30m, 2h or 1d."],
 };
 const SOURCE_KEYS = [...Object.keys(SOURCE_FIELDS), "connection", "prompt-encoding"];
+const MONDAY_BOARD = /^https:\/\/([a-z0-9][a-z0-9-]*\.monday\.com)\/boards\/([1-9][0-9]{0,19})(?:\/views\/[1-9][0-9]{0,19})?\/?$/i;
+const MONDAY_PREVIEW_ERRORS = new Map([
+  ["file", "Use a private environment file outside this repo, owned by the project machine's account (chmod 600)."],
+  ["token", "Add one literal MONDAY_API_TOKEN value to the environment file."],
+  ["auth", "Monday rejected access. Check the token's boards:read scope and access to this board."],
+  ["board", "Monday did not return the board at the configured URL. Check the account, URL and access."],
+  ["type", "Preview currently supports classic Monday boards only."],
+  ["rate", "Monday is rate-limiting requests. Wait and try again."],
+  ["api", "Monday did not return a usable response. Check the connection and try again."],
+  ["platform", "Monday Preview needs Python 3 on a macOS or Linux project machine."],
+]);
+
+// Run on the project machine so credentials never cross the Herdr connection.
+const MONDAY_PREVIEW = String.raw`
+import http.client
+import json
+import os
+import re
+import stat
+import sys
+
+class PreviewError(Exception):
+    pass
+
+def preview(path, root, host, board_id):
+    if os.name != "posix":
+        raise PreviewError("platform")
+    try:
+        repo = os.path.realpath(root)
+        if not os.path.isabs(path) or os.path.commonpath((os.path.realpath(path), repo)) == repo:
+            raise PreviewError("file")
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as f:
+            mode = os.fstat(f.fileno())
+            if not stat.S_ISREG(mode.st_mode) or mode.st_uid != os.getuid() or mode.st_mode & 0o077:
+                raise PreviewError("file")
+            content = f.read(65537)
+        if len(content) > 65536:
+            raise PreviewError("file")
+        text = content.decode("utf-8-sig")
+    except (OSError, ValueError):
+        raise PreviewError("file") from None
+
+    entries = re.findall(r"(?m)^[ \t]*(?:export[ \t]+)?MONDAY_API_TOKEN[ \t]*=[ \t]*([^\r\n]*)", text)
+    token_match = re.fullmatch(r'''(["']?)([A-Za-z0-9._~+/=-]+)\1[ \t]*(?:#.*)?''', entries[0]) if len(entries) == 1 else None
+    if not token_match:
+        raise PreviewError("token")
+    token = token_match[2]
+
+    query = """query TaskBoardPreview($ids: [ID!]!) {
+      boards(ids: $ids) { id url hierarchy_type items_page(limit: 50) { cursor items {
+        id name column_values(types: [status, tags, dropdown]) {
+          ... on StatusValue { label }
+          ... on TagsValue { tags { name } }
+          ... on DropdownValue { values { label } }
+        }
+      } } }
+    }"""
+    conn = http.client.HTTPSConnection("api.monday.com", timeout=8)
+    try:
+        conn.request("POST", "/v2", json.dumps({"query": query, "variables": {"ids": [board_id]}}), {
+            "Authorization": token, "Content-Type": "application/json", "API-Version": "2026-10",
+        })
+        response = conn.getresponse()
+        if response.status != 200:
+            raise PreviewError({401: "auth", 403: "auth", 429: "rate"}.get(response.status, "api"))
+        body = response.read(1048577)
+    finally:
+        conn.close()
+    if len(body) > 1048576:
+        raise PreviewError("api")
+    payload = json.loads(body)
+    if payload.get("errors"):
+        raise PreviewError("api")
+    boards = payload["data"]["boards"]
+    if len(boards) != 1 or boards[0]["id"] != board_id or boards[0]["url"].rstrip("/") != f"https://{host}/boards/{board_id}":
+        raise PreviewError("board")
+    board = boards[0]
+    if board["hierarchy_type"] != "classic":
+        raise PreviewError("type")
+
+    def clean(value):
+        return " ".join(value.replace(token, "[redacted]").split())
+
+    page = board["items_page"]
+    items = []
+    for item in page["items"][:50]:
+        if not re.fullmatch(r"[1-9][0-9]{0,19}", item["id"]):
+            raise PreviewError("api")
+        columns = item["column_values"]
+        statuses = [clean(c["label"]) for c in columns if c.get("label")]
+        labels = [clean(entry["name"]) for c in columns for entry in c.get("tags", [])]
+        labels += [clean(entry["label"]) for c in columns for entry in c.get("values", [])]
+        items.append({"id": item["id"], "name": clean(item["name"])[:220],
+                      "statuses": list(dict.fromkeys(statuses)), "labels": list(dict.fromkeys(labels))})
+    return {"items": items, "more": bool(page["cursor"])}
+
+try:
+    print(json.dumps(preview(*sys.argv[1:])))
+except PreviewError as error:
+    print(json.dumps({"error": error.args[0]}))
+except Exception:
+    print('{"error":"api"}')
+`;
+
+function sourceConnectionRef(path, id, url, environmentPath) {
+  return `env-${createHash("sha256").update(JSON.stringify([path, id, url, environmentPath])).digest("hex")}`;
+}
 
 function sourceHeader(text) {
   const end = text.search(/^[\t ]*##[\t ]+/m);
@@ -3034,7 +3142,7 @@ export default class TaskBoard extends View {
   loadSourceSetup(s, cx) {
     s.busy = true;
     s.error = s.notice = null;
-    s.draft = s.removing = null;
+    s.draft = s.removing = s.preview = null;
     cx.notify();
     cx.spawn(async (cx) => {
       try {
@@ -3091,7 +3199,7 @@ export default class TaskBoard extends View {
         return reject("Enter an absolute file path on the machine shown above. Do not enter a token or a URL.");
       }
       values.connection = environmentPath
-        ? `env-${createHash("sha256").update(JSON.stringify([s.path, id, values.source, environmentPath])).digest("hex")}`
+        ? sourceConnectionRef(s.path, id, values.source, environmentPath)
         : draft.envError ? draft.connection : "";
       if (draft.envError && !environmentPath && values.source !== draft.sourceUrl) {
         return reject("Enter the environment file for the new project URL before saving.");
@@ -3137,6 +3245,69 @@ export default class TaskBoard extends View {
         s.notice = removeId ? "Source removed." : "Source saved. No job was scheduled.";
       } catch (e) {
         s.error = e.message;
+      } finally {
+        s.busy = false;
+        cx.notify();
+      }
+    });
+  }
+
+  previewSource(s, source, cx) {
+    const { id, values } = source;
+    const board = MONDAY_BOARD.exec(values.source);
+    if (!board || s.busy || checking()) return;
+    const [, account, boardId] = board;
+    const host = account.toLowerCase();
+    const preview = s.preview = { source };
+    s.error = s.notice = s.removing = null;
+    s.busy = true;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      let failure = "Could not read the project task file. Reopen Setup and try again.";
+      try {
+        if (!/^env-[a-f0-9]{64}$/.test(values.connection)) {
+          preview.error = "Save an Environment file with a Monday token before running Preview.";
+          return;
+        }
+        const text = await readTextFile(s.path, { on: s.machine });
+        if (text == null || sourceHeader(text) !== s.header) {
+          preview.error = "The project header changed. Reopen Setup before running Preview again.";
+          return;
+        }
+        failure = "Could not load the saved connection for this source. Edit the source and save its Environment file again.";
+        const recordPath = await this.sourceConnectionPath(s.machine, values.connection);
+        const environmentPath = JSON.parse(await readTextFile(recordPath, { on: s.machine }))?.environmentFile;
+        if (typeof environmentPath !== "string" || !environmentPath || /[\x00-\x1f\x7f]/.test(environmentPath) ||
+            sourceConnectionRef(s.path, id, values.source, environmentPath) !== values.connection) {
+          preview.error = failure;
+          return;
+        }
+        failure = "Could not run Preview on the project machine. Check that Python 3 is installed and the machine is reachable.";
+        const r = await exec("python3", ["-I", "-S", "-B", "-c", MONDAY_PREVIEW, environmentPath, s.project.root, host, boardId],
+          { on: s.machine, timeout: 16000 });
+        if (r.code !== 0) { preview.error = failure; return; }
+        failure = MONDAY_PREVIEW_ERRORS.get("api");
+        const { items, more, error } = JSON.parse(r.stdout);
+        if (error) { preview.error = MONDAY_PREVIEW_ERRORS.get(error) ?? failure; return; }
+
+        const statuses = values.statuses.split(",").map((v) => v.trim()).filter(Boolean);
+        const labels = values.labels.split(",").map((v) => v.trim()).filter(Boolean);
+        const matches = items.filter((item) => (!statuses.length || item.statuses.some((v) => statuses.includes(v))) &&
+          (!labels.length || item.labels.some((v) => labels.includes(v))));
+        const prefix = `https://${host}/boards/${boardId}/pulses/`;
+        const linked = new Map();
+        if (matches.length) for (const column of parseTasks(text)) for (const task of column.tasks) {
+          for (const url of taskLinks(task)) if (url.slice(0, prefix.length).toLowerCase() === prefix) {
+            const itemId = /^([1-9][0-9]{0,19})\/?(?:[?#].*)?$/.exec(url.slice(prefix.length))?.[1];
+            if (itemId && !linked.has(itemId)) linked.set(itemId, task.title);
+          }
+        }
+        Object.assign(preview, {
+          scanned: items.length, matches: matches.length, more,
+          items: matches.slice(0, 10).map((item) => ({ ...item, url: prefix + item.id, linked: linked.get(item.id) })),
+        });
+      } catch {
+        preview.error = failure;
       } finally {
         s.busy = false;
         cx.notify();
@@ -3195,9 +3366,28 @@ export default class TaskBoard extends View {
       .child((multiline ? Textarea.new(input).py(5) : Input.new(input).h(27))
         .px(8).rounded(6).border(1).border_color(t.input).bg(t.canvas).text_color(t.foreground));
     const draft = s.draft;
+    const preview = s.preview;
     const sources = s.header == null ? [] : sourceSettings(s.project.meta);
     const content = v_flex().flex_1().min_h(0).gap(8).px(2).overflow_y_scrollbar().mode("hover");
-    if (draft) {
+    if (preview) {
+      const muted = (value) => div().flex_none().text_size(11).text_color(t.muted).child(value);
+      content.child(div().flex_none().text_size(13).font_semibold().text_color(t.foreground).child(`Preview — ${preview.source.id}`));
+      if (s.busy) content.child(muted("Reading a sample from Monday…"));
+      else if (preview.error) content.child(div().flex_none().text_size(11).text_color(t.blocked).child(preview.error));
+      else {
+        const { scanned, matches, more, items } = preview;
+        content.child(muted(`${matches} of ${scanned} sampled items match the saved filters. Showing ${items.length}.${more ? " There are more items on this board." : ""}`));
+        const scope = preview.source.values.scope;
+        if (scope) content.child(muted(`For manual review — ${scope.slice(0, 500)}`));
+        if (!items.length) content.child(muted("No matching items in this sample."));
+        content.children(items.map((item) => v_flex().flex_none().gap(4).p(8).rounded(6).bg(t.canvas).border(1).border_color(t.border)
+          .child(h_flex().items_center().gap(8)
+            .child(div().flex_1().min_w(0).truncate().text_size(12).font_semibold().text_color(t.foreground).child(item.name || `Item ${item.id}`))
+            .child(button("Open in Monday", (cx) => cx.open_url(item.url))))
+          .when(Boolean(item.statuses.length || item.labels.length), (el) => el.child(muted([...item.statuses, ...item.labels].join(" · ").slice(0, 240))))
+          .child(muted(item.linked ? `Already linked: ${item.linked.slice(0, 160)}` : "No matching local link"))));
+      }
+    } else if (draft) {
       content.child(draft.id
         ? div().flex_none().text_size(11).text_color(t.muted).child(`Editing ${draft.id}`)
         : field("Source ID", draft.key, "Unique in this project. Lowercase letters, digits and single hyphens (up to 48 characters)."));
@@ -3214,6 +3404,7 @@ export default class TaskBoard extends View {
           .child(div().flex_1().min_w(0).truncate().font_semibold().text_size(12).text_color(t.foreground).child(source.id))
           .when(Boolean(source.values.connection), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child("Env file set")))
           .child(div().flex_none().text_size(11).text_color(t.dim).child(source.values.interval || "1h"))
+          .when(MONDAY_BOARD.test(source.values.source), (el) => el.child(button("Preview", (cx) => this.previewSource(s, source, cx))))
           .child(button("Edit", (cx) => edit(source, cx)))
           .child(button(s.removing === source.id ? "Confirm removal" : "Remove", (cx) => {
             if (s.removing === source.id) this.saveSourceSetup(s, cx, source.id);
@@ -3226,7 +3417,8 @@ export default class TaskBoard extends View {
     return div().size_full().bg(t.background).p(16).rounded(10).border(1).border_color(t.border).track_focus(this.handle)
       .child(v_flex().size_full().min_h(0).gap(10)
         .child(h_flex().flex_none().gap(8).items_center()
-          .child(button("Back to setup", (cx) => { this.sourceSetup = null; cx.notify(); }))
+          .child(preview ? button("Back to sources", (cx) => { s.preview = null; cx.notify(); })
+            : button("Back to setup", (cx) => { this.sourceSetup = null; cx.notify(); }))
           .child(h_flex().flex_1().min_w(0).gap(6).items_center()
             .child(svg("mods/task-board/icon-project.svg").size(14).flex_none().text_color(t.working))
             .child(div().flex_1().min_w(0).truncate().text_size(15).font_semibold().text_color(t.foreground).child(`Suggestion sources — ${s.project.name}`)))
@@ -3238,7 +3430,9 @@ export default class TaskBoard extends View {
               .child(svg("mods/task-board/icon-machine.svg").size(13).flex_none().text_color(t.accent))
               .child(div().min_w(0).truncate().text_size(11).font_semibold().text_color(t.foreground).child(s.machine || "this computer"))))
           .child(div().text_size(11).text_color(t.muted).child(s.path))
-          .child(div().text_size(10.5).text_color(t.dim).child("This editor saves settings only. It does not open environment files, fetch tasks or schedule jobs.")))
+          .child(div().text_size(10.5).text_color(t.dim).child(preview
+            ? "Preview only reads Monday; it does not run AI, add tasks or schedule jobs."
+            : "Saving only stores settings. Preview is manual and does not schedule jobs.")))
         .child(content)
         .when(Boolean(s.error || s.notice || s.busy), (el) => el.child(div().flex_none().text_size(11)
           .text_color(s.error ? t.blocked : t.muted).child(s.error || s.notice || "Working…")))
@@ -3248,7 +3442,7 @@ export default class TaskBoard extends View {
           .when(Boolean(draft), (el) => el
             .child(button("Cancel", (cx) => { s.draft = s.error = null; cx.notify(); }))
             .child(button("Save source", (cx) => this.saveSourceSetup(s, cx), true)))
-          .when(!draft && s.header != null, (el) => el.child(button("Add source", (cx) => edit(null, cx), true)))));
+          .when(!draft && !preview && s.header != null, (el) => el.child(button("Add source", (cx) => edit(null, cx), true)))));
   }
 
   setupView(t) {
