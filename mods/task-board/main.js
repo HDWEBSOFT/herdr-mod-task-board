@@ -755,9 +755,11 @@ export default class TaskBoard extends View {
   // Status as a tinted pill, not bare colored text: the tint carries the
   // meaning while the row around it stays calm. Alpha-hex suffix, same trick
   // the shipped changes mod uses for diff line backgrounds.
-  statusPill(t, label, color, tip) {
+  statusPill(t, label, color, tip, fn = null) {
     return h_flex().flex_none().h(20).px(7).rounded_full().items_center()
       .text_size(10.5).text_color(color).bg(color + "1F")
+      .when(Boolean(fn), (el) => el.cursor_pointer().border(1).border_color(color + "66")
+        .hover((x) => x.bg(color + "33")).on_click(fn))
       .when(Boolean(tip), (el) => el.tooltip(tip))
       .child(label);
   }
@@ -886,7 +888,9 @@ export default class TaskBoard extends View {
           h_flex().flex_none().h(20).px(6).rounded(5).items_center().bg(t.raised)
             .text_size(10.5).text_color(subsDone === task.subs.length ? t.done : t.dim)
             .child(`☑ ${subsDone}/${task.subs.length}`)))
-        .when(orphaned, (el) => el.child(this.statusPill(t, "needs you", t.blocked, "The agent that owned this task is gone")))
+        .when(orphaned, (el) => el.child(this.statusPill(t, "needs you", t.blocked,
+          "The agent that owned this task is gone — click to restart with a fresh one",
+          (_e, cx) => { cx.stop_propagation(); this.openDetail(task, colName, machine, badge, root, spaceId, "restart", pri); })))
         .when(!orphaned && (colName === "Doing" || colName === "Blocked") && agentRes?.kind === "agent"
           && (agentRes.agent.status === "idle" || agentRes.agent.status === "done"),
           (el) => el.child(this.statusPill(t, "paused", t.dim,
@@ -1140,21 +1144,26 @@ export default class TaskBoard extends View {
     const tooltip = [
       `${item.label} · idle`,
       [item.place, item.machine, item.detail].filter(Boolean).join(" · "),
-      "Resting agent — click to focus.",
+      "Resting agent — click to peek without leaving the board, → jumps there.",
     ].filter(Boolean).join("\n");
     return h_flex().h(24).px(6).rounded(6).flex_none().items_center().gap(6).cursor_pointer()
       .hover((x) => x.bg(t.hover))
       .tooltip(tooltip)
       .on_click((e, cx) => {
         cx.stop_propagation();
-        run("agent.focus", { terminal: a.address });
+        run("terminal.peek", { terminal: a.address });
       })
       .child(div().flex_none().size(6).rounded_full().bg(color))
       .when(Boolean(icon), (el) => el.child(icon))
       .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(item.label))
       .when(Boolean(a.pinned), (el) => el.child(svg("mods/workspace-chrome/pin.svg").size(10).flex_none().text_color(t.accent)))
       .when(Boolean(item.machine), (el) => el.child(div().flex_none().max_w(64).truncate().text_size(10).text_color(t.dim).child(item.machine)))
-      .when(since != null, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child(age(now - since))));
+      .when(since != null, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child(age(now - since))))
+      .child(div().flex_none().text_size(11).text_color(t.dim).px(3).rounded(4).cursor_pointer()
+        .hover((x) => x.bg(t.selected).text_color(t.foreground))
+        .tooltip("Jump to this agent")
+        .on_click((e, cx) => { cx.stop_propagation(); run("agent.focus", { terminal: a.address }); })
+        .child("→"));
   }
 
   agentLensCard(t, item, now) {
@@ -1167,7 +1176,7 @@ export default class TaskBoard extends View {
     const tooltip = [
       `${item.label} · ${statusLabel}`,
       [item.place, item.machine, item.detail].filter(Boolean).join(" · "),
-      "Read-only live agent card — click to focus. It cannot move task state or open a detail dialog.",
+      "Read-only live agent card — click to peek without leaving the board, the → button jumps there.",
     ].filter(Boolean).join("\n");
     return v_flex().px(12).py(8).gap(4).rounded(10).flex_none()
       .bg(color + "14").border(2).border_color(a.pinned ? t.accent : color).cursor_pointer()
@@ -1175,7 +1184,7 @@ export default class TaskBoard extends View {
       .tooltip(tooltip)
       .on_click((e, cx) => {
         cx.stop_propagation();
-        run("agent.focus", { terminal: a.address });
+        run("terminal.peek", { terminal: a.address });
       })
       .child(h_flex().gap(6).items_center()
         .child(h_flex().flex_none().h(17).px(5).rounded(4).items_center()
@@ -1186,7 +1195,13 @@ export default class TaskBoard extends View {
         .child(div().flex_1().min_w(0).truncate().font_medium().text_color(t.foreground).child(item.label))
         .when(Boolean(a.pinned), (el) => el.child(svg("mods/workspace-chrome/pin.svg").size(11).flex_none().text_color(t.accent)))
         .when(Boolean(item.machine), (el) => el.child(div().flex_none().max_w(72).truncate().text_size(10).text_color(t.dim).child(item.machine)))
-        .when(since != null, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child(age(now - since)))))
+        .when(since != null, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child(age(now - since))))
+        .child(h_flex().flex_none().h(17).px(5).rounded(4).items_center().cursor_pointer()
+          .text_size(10).text_color(t.dim).border(1).border_color(t.border)
+          .hover((x) => x.bg(t.hover).text_color(t.foreground).border_color(t.dim))
+          .tooltip("Jump to this agent")
+          .on_click((e, cx) => { cx.stop_propagation(); run("agent.focus", { terminal: a.address }); })
+          .child("→")))
       .when(Boolean(item.detail), (el) => el.child(
         div().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(item.detail)))
       .child(h_flex().gap(6).items_center().text_size(10.5).text_color(t.dim)
