@@ -2102,9 +2102,9 @@ export default class TaskBoard extends View {
               cx.notify();
               cx.timer.after(50, () => { this.titleInput?.focus(); });
             })
+            .child(this.detailSectionCopy(t, "dtitle", currentTitle, "Copy title"))
             .child(div().flex_1().min_w(0).truncate().text_size(15).font_semibold().text_color(t.foreground).child(currentTitle))
-            .child(div().flex_none().text_size(11).text_color(t.dim).child("✎"))
-            .child(this.detailSectionCopy(t, "dtitle", currentTitle, "Copy title")))
+            .child(div().flex_none().text_size(11).text_color(t.dim).child("✎")))
         .child(div().flex_none().text_size(13).cursor_pointer().text_color(t.dim)
           .hover((x) => x.text_color(t.foreground)).tooltip("Close (Esc)")
           .on_click(close).child("✕")))
