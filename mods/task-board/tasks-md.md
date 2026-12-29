@@ -27,7 +27,8 @@ own.
 
 ## Doing
 
-### Fix renewal double-charge
+### 🛠 Fix renewal double-charge
+- type: dev
 - priority: critical
 - agent: macmini/t7
 - started: 2026-12-17 14:30
@@ -53,11 +54,23 @@ Investigating webhook race in staging.
 Rules:
 
 - **Task metadata**: `- key: value` lines immediately under the task heading.
-  Known keys: `priority`, `agent`, `started`, `eta`, `done`. `priority` is
+  Known keys: `type`, `priority`, `agent`, `started`, `eta`, `done`. `priority` is
   `critical`, `high`, `med`, or `low`; missing means `med`. It is an attention
   signal for that task only — never a column, ordering rule, owner, or
-  machine/workspace/project attribute. Unknown keys are fine but ignored.
+  machine/workspace/project attribute. `type` is the nature of the work —
+  `dev` (produces or changes code), `analysis` (investigates or reviews,
+  no artifact promised), `plan` (produces a plan or decision), `docs`
+  (produces prose), or `chore` (operations and maintenance with no artifact).
+  It is optional: omit it when unsure — an untyped task is normal, a wrong
+  type is noise. Unknown keys are fine but ignored.
   Timestamps are local time `YYYY-MM-DD HH:mm`; `eta` is a point in time, not a duration.
+- **Type emoji**: when a typed task is created, prefix its title with the
+  type's emoji — 🛠 `dev`, 🔍 `analysis`, 📋 `plan`, 📝 `docs`, 🧹 `chore` —
+  so the kind of work is visible in the raw file, in agent prompts and in
+  commit messages. The emoji is decoration only: the `- type:` line is the
+  truth — never parse the title for it. Write both when you create a typed
+  task, and keep them in sync when the type changes; if the title starts
+  with some other emoji the owner typed, leave it alone.
 - **Subtasks**: `- [ ]` / `- [x]` lines in the body. Tick them as they finish.
 - Any other text in the body is notes — short, current, free-form.
 - One task per `###` heading; keep titles under ~80 chars.

@@ -2481,11 +2481,25 @@ export default class TaskBoard extends View {
       || (task.notes ?? []).join("\n").toLowerCase().includes(q)
       || (task.subs ?? []).some((x) => x.text.toLowerCase().includes(q));
     const count = projects.reduce((n, x) => n + x.columns.reduce((m, c) => m + c.tasks.length, 0), 0);
+    // Glanceable attention totals across the whole board. "Needs you" counts
+    // only actionable signals — agent blocked, orphaned, past eta — not the
+    // soft paused hint, and never final columns (the rank already says so).
+    let needsYou = 0, blockedCount = 0;
+    for (const x of projects) for (const c of x.columns) {
+      if (c.name === "Blocked") blockedCount += c.tasks.length;
+      for (const task of c.tasks) if (this.attentionRank({ task, machine: x.machine }, c.name, now) < 3) needsYou++;
+    }
     const showTitle = !layoutHasPaneHeader(layout());
     const header = h_flex().h(26).flex_none().items_center().gap(8)
       .when(showTitle, (el) => el.child(div().text_size(15).font_semibold().text_color(t.foreground).child("Tasks")))
       .child(div().text_size(11.5).text_color(t.dim).truncate()
         .child((projects.length ? `${projects.length} project${projects.length === 1 ? "" : "s"} · ${count} task${count === 1 ? "" : "s"}` : "watching all spaces")))
+      .when(needsYou > 0, (el) => el.child(div().flex_none().text_size(11.5).font_medium().text_color(t.blocked)
+        .tooltip("Tasks needing you right now — agent blocked, orphaned, or past eta")
+        .child(`· ${needsYou} needs you`)))
+      .when(blockedCount > 0, (el) => el.child(div().flex_none().text_size(11.5).text_color(t.blocked)
+        .tooltip("Tasks sitting in the Blocked column")
+        .child(`· ${blockedCount} blocked`)))
       .child((() => {
         // Column visibility is a rare reach — it lives in a dropdown rather
         // than spending header width on six checkboxes. The panel stays open
