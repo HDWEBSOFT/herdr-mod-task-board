@@ -1166,10 +1166,11 @@ export default class TaskBoard extends View {
           if (tt) for (const e of Object.values(TYPE_EMOJI)) {
             if (text === e || text.startsWith(e + " ")) { text = text.slice(e.length).trimStart(); break; }
           }
-          return h_flex().flex_1().min_w(0).gap(6).items_start()
+          // GPUI drops leading em spaces here, but keeps ideographic spaces.
+          return div().relative().flex_1().min_w(0).font_medium().text_color(t.foreground)
             .when(Boolean(tooltip), (el) => el.tooltip(wrapTip(tooltip)))
-            .when(Boolean(tt), (el) => el.child(typeTitleBadge(t, tt)))
-            .child(div().flex_1().min_w(0).font_medium().text_color(t.foreground).child(text));
+            .child(tt ? `\u3000\u2060\u3000\u2060${text}` : text)
+            .when(Boolean(tt), (el) => el.min_h(18).child(typeTitleBadge(t, tt).absolute().top_0().left_0()));
         })())
         .child(this.cardCopy(t, task, machine, badge)))
       .when(Boolean(timing), (el) => el.child(timing))
