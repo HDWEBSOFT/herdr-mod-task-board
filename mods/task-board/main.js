@@ -30,6 +30,29 @@ function taskType(task) {
   const v = (task.meta?.type ?? "").trim().toLowerCase();
   return TYPE_KEYS.includes(v) ? v : null;
 }
+
+// The emoji is decoration that must never lie: when a task gains, changes or
+// loses its type the leading emoji follows — but only known type emojis are
+// ever touched. A leading symbol that is not a type emoji is the owner's own
+// decoration and stays; clearing a type strips the type emoji, nothing else.
+function syncTitleForType(title, type) {
+  for (const e of Object.values(TYPE_EMOJI)) {
+    if (title === e || title.startsWith(e + " ")) {
+      const rest = title.slice(e.length).trimStart();
+      if (!rest) return title;
+      return type ? `${TYPE_EMOJI[type]} ${rest}` : rest;
+    }
+  }
+  if (!type) return title;
+  // Prepend unless the title already opens with a non-ASCII symbol — that is
+  // almost always the owner's own emoji, which the rules say to never touch.
+  // Letters (any script), digits and ASCII punctuation all count as plain.
+  const first = [...title][0] ?? "";
+  return /[\p{L}\p{N}\x00-\x7F]/u.test(first) ? `${TYPE_EMOJI[type]} ${title}` : title;
+}
+function withTypeEmoji(title, type) {
+  return type && TYPE_KEYS.includes(type) ? syncTitleForType(title, type) : title;
+}
 const PRIORITY_LABEL = { critical: "Critical", high: "High", med: "Med", low: "Low" };
 const PRIORITY_COLOR = { critical: "blocked", high: "working", med: "dim", low: "dim" };
 
@@ -290,6 +313,11 @@ export default class TaskBoard extends View {
     }
     if (_props?.detail) {
       this.copiedAt = {};
+      // Write-through caches are per-dialog: left over from the last task
+      // they would lie about this one (a real leak for priority before).
+      this.detailTitle = null;
+      this.detailPriority = null;
+      this.detailType = undefined;
       this.startMode = _props.detail.startMode ?? null;
       this.startInput = TextareaState.new({ rows: 9 });
       this.noteInput = TextareaState.new({ rows: 2 });
@@ -326,6 +354,7 @@ export default class TaskBoard extends View {
         const ok = pj0 && (nt.agents ?? []).some((a) => a.address === lastT && a.machine === (pj0.machine ?? null) && a.cwd && (a.cwd === pj0.root || a.cwd.startsWith(pj0.root + "/")));
         this.ntTarget = ok ? lastT : "new";
       }
+      this.ntType = null;
       this.ntTitle = InputState.new({ placeholder: "task title — what needs doing" });
       this.ntNotes = TextareaState.new({ rows: 3 });
       this.ntNotes.set_auto_grow(3, 9);
@@ -809,6 +838,26 @@ export default class TaskBoard extends View {
       }));
   }
 
+  // Types segment the same way priorities do, with two differences: five
+  // choices, and clicking the active one clears back to untyped — untyped
+  // is a normal state here, not a missing one.
+  typeGroup(t, current, pick, enabled = true, tip = null) {
+    return h_flex().h(26).p(1).rounded(7).flex_none().self_start().items_center().gap(1)
+      .border(1).border_color(t.border).bg(t.canvas)
+      .when(Boolean(tip), (el) => el.tooltip(tip))
+      .children(TYPE_KEYS.map((id) => {
+        const on = current === id;
+        const color = enabled ? typeColor(t, id) : t.dim;
+        return h_flex().h(22).px(6).rounded(5).flex_none().items_center().gap(4)
+          .text_size(10.5).text_color(color)
+          .when(on, (el) => el.bg(color + "1F").font_semibold())
+          .when(enabled, (el) => el.cursor_pointer().hover((x) => x.bg(t.hover))
+            .tooltip(`${TYPE_LABEL[id]} — ${on ? "click again to clear" : "set as the task type"}`)
+            .on_click((e, cx) => { cx.stop_propagation(); pick(on ? null : id, cx); cx.notify(); }))
+          .child(`${TYPE_EMOJI[id]} ${id}`);
+      }));
+  }
+
   // Quick-capture inside the column, Trello-style: a quiet outline button,
   // full width. It rides the top when the list is long enough that the
   // bottom is a scroll away, otherwise it appends after the last card.
@@ -1073,11 +1122,10 @@ export default class TaskBoard extends View {
 
     let metaEnd = idx + 1;
     while (metaEnd < lines.length && /^[-*]\s+\w[\w-]*\s*:/.test(lines[metaEnd].trim())) metaEnd++;
-    let typeIdx = -1, priorityIdx = -1;
+    let typeIdx = -1;
     for (let i = idx + 1; i < metaEnd; i++) {
       const m = /^[-*]\s+(\w[\w-]*)\s*:/.exec(lines[i].trim());
-      if (m?.[1] === "type" && typeIdx === -1) typeIdx = i;
-      if (m?.[1] === "priority" && priorityIdx === -1) priorityIdx = i;
+      if (m?.[1] === "type") { typeIdx = i; break; }
     }
 
     let oldText, newText;
@@ -1105,24 +1153,18 @@ export default class TaskBoard extends View {
     } else {
       if (type === null) return { ok: true };
       const targetLine = `- type: ${type}`;
-      // Insert after the priority line when present, else before the first
-      // metadata line, else right under the heading.
-      if (priorityIdx !== -1) {
-        const seg = lines.slice(idx, priorityIdx + 1);
-        oldText = seg.join(newline);
-        newText = [...seg, targetLine].join(newline);
+      // Type leads the metadata zone (the spec example's order); insert it
+      // before whatever the first metadata line currently is.
+      const first = lines[idx + 1];
+      if (first !== undefined && /^[-*]\s+\w[\w-]*\s*:/.test(first.trim())) {
+        oldText = `${heading}${newline}${first}`;
+        newText = `${heading}${newline}${targetLine}${newline}${first}`;
+      } else if (first !== undefined) {
+        oldText = `${heading}${newline}`;
+        newText = `${heading}${newline}${targetLine}${newline}`;
       } else {
-        const first = lines[idx + 1];
-        if (first !== undefined && /^[-*]\s+\w[\w-]*\s*:/.test(first.trim())) {
-          oldText = `${heading}${newline}${first}`;
-          newText = `${heading}${newline}${targetLine}${newline}${first}`;
-        } else if (first !== undefined) {
-          oldText = `${heading}${newline}`;
-          newText = `${heading}${newline}${targetLine}${newline}`;
-        } else {
-          oldText = heading;
-          newText = `${heading}${newline}${targetLine}`;
-        }
+        oldText = heading;
+        newText = `${heading}${newline}${targetLine}`;
       }
     }
 
@@ -1511,6 +1553,9 @@ export default class TaskBoard extends View {
             .child(v_flex().flex_none().gap(5)
               .child(label("Priority", "task-level · written with the task"))
               .child(priorityControl))
+            .child(v_flex().flex_none().gap(5)
+              .child(label("Type", "nature of the work · optional · adds the type emoji to the title"))
+              .child(this.typeGroup(t, this.ntType ?? null, (key) => { this.ntType = key; this.ntRefreshPrompt(); }, true)))
             .when(target !== "none", (el) => el.child(promptSection))))
         .when(Boolean(err), (el) => el.child(div().flex_none().text_size(11).text_color(t.blocked).child(err)))
         .child(h_flex().flex_none().gap(10).items_center()
@@ -1712,7 +1757,8 @@ export default class TaskBoard extends View {
   ntGenPrompt(nt) {
     const col = this.ntCol ?? "Next";
     const pj = this.ntProjects().find((x) => `${x.machine ?? ""}|${x.root}` === this.ntProject) ?? nt.projects[0];
-    const title = (this.ntTitle?.value() ?? "").trim() || "(untitled task)";
+    const rawTitle = (this.ntTitle?.value() ?? "").trim();
+    const title = rawTitle ? withTypeEmoji(rawTitle, this.ntType ?? null) : "(untitled task)";
     const notes = (this.ntNotes?.value() ?? "").trim();
     const ctxBlock = notes ? `\n\nContext the user wrote into the task notes:\n${notes}` : "";
     if ((this.ntTarget ?? "new") === "new") {
@@ -1810,7 +1856,8 @@ export default class TaskBoard extends View {
     const pad = (x) => String(x).padStart(2, "0");
     const stamp = `${n.getFullYear()}-${pad(n.getMonth() + 1)}-${pad(n.getDate())} ${pad(n.getHours())}:${pad(n.getMinutes())}`;
 
-    const block = [`### ${d.title}`];
+    const block = [`### ${withTypeEmoji(d.title, d.type)}`];
+    if (d.type && TYPE_KEYS.includes(d.type)) block.push(`- type: ${d.type}`);
     if (PRIORITY_LEVELS.includes(d.priority)) block.push(`- priority: ${d.priority}`);
     if (d.agent) block.push(`- agent: ${d.agent}`);
     if (d.started) block.push(`- started: ${stamp}`);
@@ -1863,7 +1910,8 @@ export default class TaskBoard extends View {
     const prompt = (this.ntPrompt?.value() ?? "").trim();
     const target = this.ntTarget ?? "new";
     const priority = this.ntPriority ?? "med";
-    const written = { machine: pj.machine ?? null, root: pj.root, title, notes, target, priority };
+    const type = this.ntType ?? null;
+    const written = { machine: pj.machine ?? null, root: pj.root, title, notes, target, priority, type };
     if (this.ntWritten && Object.keys(written).some((key) => written[key] !== this.ntWritten[key])) {
       return this.ntError = "task already saved — restore its title, notes, project and agent to retry, or close this dialog and start it from the card";
     }
@@ -1872,7 +1920,7 @@ export default class TaskBoard extends View {
       if (!prompt) return this.ntError = "prompt is empty";
       if (!this.ntWritten) {
         const w = await this.createTaskInFile({
-          machine: pj.machine, root: pj.root, col: this.ntCol ?? "Next", title, notes, priority,
+          machine: pj.machine, root: pj.root, col: this.ntCol ?? "Next", title, notes, priority, type,
         });
         if (w.error) return this.ntError = w.error;
         this.ntWritten = written;
@@ -1889,7 +1937,7 @@ export default class TaskBoard extends View {
     }
 
     if (target === "none") {
-      const w = await this.createTaskInFile({ machine: pj.machine, root: pj.root, col: this.ntCol ?? "Next", title, notes, priority });
+      const w = await this.createTaskInFile({ machine: pj.machine, root: pj.root, col: this.ntCol ?? "Next", title, notes, priority, type });
       if (w.error) return this.ntError = w.error;
       return { ok: true };
     }
@@ -1899,7 +1947,7 @@ export default class TaskBoard extends View {
     if (!this.ntWritten) {
       const w = await this.createTaskInFile({
         machine: pj.machine, root: pj.root, col: this.ntCol ?? "Next",
-        title, notes, priority, agent: bare,
+        title, notes, priority, type, agent: bare,
       });
       if (w.error) return this.ntError = w.error;
       this.ntWritten = written;
@@ -2124,6 +2172,26 @@ export default class TaskBoard extends View {
     const links = taskLinks(fakeTask);
     const { activity, rest } = splitNotes(d.notes ?? []);
     const curPriority = this.detailPriority ?? d.priority ?? "med";
+    const curType = this.detailType !== undefined ? this.detailType : taskType(fakeTask);
+    const pickType = (key, cx) => {
+      if (!d.root || this.typeBusy) return;
+      this.typeBusy = true;
+      cx.spawn(async (cx) => {
+        const r = await this.setTaskType(dd, key);
+        if (r.ok) {
+          // The title's decoration follows the type — same rules as creation.
+          const synced = syncTitleForType(currentTitle, key);
+          if (synced !== currentTitle) {
+            const rr = await this.renameTask(dd, synced);
+            if (rr.ok) this.detailTitle = synced;
+          }
+          this.detailType = key;
+          this.typeError = null;
+        } else this.typeError = r.error;
+        this.typeBusy = false;
+        cx.notify();
+      });
+    };
     const pickPriority = (key, cx) => {
       if (!d.root || this.priorityBusy) return;
       this.priorityBusy = true;
@@ -2251,6 +2319,10 @@ export default class TaskBoard extends View {
         .when(!d.project, (el) => el.child(div().flex_1()))
         .when(Boolean(d.root), (el) => el.child(this.priorityGroup(t, curPriority, pickPriority, true, "Task priority — writes .tasks.md immediately"))))
       .when(Boolean(this.priorityError), (el) => el.child(div().flex_none().text_size(10.5).text_color(t.blocked).child(this.priorityError)))
+      .when(Boolean(d.root), (el) => el.child(h_flex().gap(8).items_center().flex_none()
+        .child(div().flex_none().text_size(11).text_color(t.dim).child("Type"))
+        .child(this.typeGroup(t, curType, pickType, true, "Nature of the work — writes .tasks.md immediately; untyped is normal"))))
+      .when(Boolean(this.typeError), (el) => el.child(div().flex_none().text_size(10.5).text_color(t.blocked).child(this.typeError)))
       .when(Boolean(timing), (el) => el.child(timing))
       .when(Boolean(chip), (el) => el.child(h_flex().flex_none().child(chip)))
       .child(secs)
