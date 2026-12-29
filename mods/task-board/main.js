@@ -1616,7 +1616,7 @@ export default class TaskBoard extends View {
               .content(panel);
           })())))
       .child(h_flex().w_full().flex_1().min_w(0).min_h(0).items_stretch()
-        .child(v_flex().flex_1().min_w(0).h_full().overflow_y_scrollbar()
+        .child(v_flex().flex_1().min_w(0).h_full().overflow_y_scrollbar().mode("hover")
           .child(v_flex().w_full().min_w(0).items_stretch().gap(6)
             .children(shownAgents.map((item) => col.name === "Idle" ? this.agentLensRow(t, item, now) : this.agentLensCard(t, item, now)))
             .when(!expandedAgents && agentItems.length > agentCap, (el) => el.child(
