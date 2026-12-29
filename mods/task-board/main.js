@@ -771,24 +771,15 @@ export default class TaskBoard extends View {
     return finish(cands[0]);
   }
 
-  openAgentLink(addr, kind, nav = null) {
-    if (nav?.detailOverlay) {
-      bigPeek(this, addr, nav);
-      return;
-    }
-    if (kind === "agent") run("agent.focus", { terminal: addr });
-    else bigPeek(this, addr);
-  }
-
   peekKeepSpace(terminal, parent) {
     const machine = terminal?.includes("/") ? terminal.split("/")[0] : null;
-    const all = spaces();
+    const all = this._fleet?.spacesList ?? spaces();
     const shown = all.find((s) => s.active) ?? all[0];
     if ((shown?.machine ?? null) === machine) return shown;
     const there = all.filter((s) => (s.machine ?? null) === machine);
     if (there.length < 2) return there[0];
-    const allPanes = panes();
-    const allTerminals = terminals();
+    const allPanes = this._fleet?.panesList ?? panes();
+    const allTerminals = this._fleet?.termsList ?? terminals();
     const seen = new Set();
     while (parent && !seen.has(parent)) {
       seen.add(parent);
@@ -805,6 +796,16 @@ export default class TaskBoard extends View {
     if (pane) run("pane.focus", { pane });
     else run("terminal.keep", { terminal });
     for (const id of overlays) closeOverlay(id);
+  }
+
+  shellButton(t, terminal, pane, space, detailOverlay = null) {
+    if (!pane && !space) return null;
+    return h_flex().h(detailOverlay ? 22 : 20).px(detailOverlay ? 7 : 4).flex_none().items_center().rounded(5)
+      .border(1).border_color(t.accent).bg(t.selected).text_size(10.5).font_semibold().text_color(t.accent)
+      .cursor_pointer().hover((s) => s.bg(t.hover))
+      .tooltip("Open shell tab")
+      .on_click((e, cx) => { cx.stop_propagation(); this.goToShell(terminal, pane, space, detailOverlay ? [detailOverlay] : []); })
+      .child(detailOverlay ? "↗ shell" : svg("mods/task-board/icon-type-dev.svg").size(12).flex_none().text_color(t.accent));
   }
 
   peekBarView(t, pb) {
@@ -865,10 +866,10 @@ export default class TaskBoard extends View {
     return h_flex().flex_1().min_w(0).gap(5).items_center().text_size(10.5).text_color(t.dim).cursor_pointer()
       .bg(t.raised).rounded(5).px(6).h(20)
       .hover((x) => x.text_color(t.foreground))
-      .tooltip(`No agent is recorded in .tasks.md — nearest live ${near.kind} in this project: ${what}. Click to focus them; this does not assign the task.`)
+      .tooltip(`No agent is recorded in .tasks.md — nearest live ${near.kind} in this project: ${what}. Click to peek; this does not assign the task.`)
       .on_click((_e, cx) => {
         cx.stop_propagation();
-        this.openAgentLink(addr, near.kind, nav);
+        bigPeek(this, addr, nav);
       })
       .child(div().flex_none().size(6).rounded_full().bg(t.dim))
       .child(div().truncate().child(`unassigned · nearest ${short}`));
@@ -896,10 +897,10 @@ export default class TaskBoard extends View {
       return h_flex().flex_1().min_w(0).gap(5).items_center().text_size(10.5).text_color(t.dim).cursor_pointer()
         .bg(t.raised).rounded(5).px(6).h(20)
         .hover((x) => x.text_color(t.foreground))
-        .tooltip(`${r.ref} ended — nearest live ${near.kind} in this project: ${what}. Click to focus.`)
+        .tooltip(`${r.ref} ended — nearest live ${near.kind} in this project: ${what}. Click to peek.`)
         .on_click((_e, cx) => {
           cx.stop_propagation();
-          this.openAgentLink(addr, near.kind, nav);
+          bigPeek(this, addr, nav);
         })
         .child(div().flex_none().size(6).rounded_full().bg(t.dim))
         .child(div().truncate().child(`${r.ref} · ended → ${short}`));
@@ -911,8 +912,8 @@ export default class TaskBoard extends View {
         .bg(t.raised).rounded(5).px(6).h(20)
         .text_color(t.muted)
         .hover((s) => s.text_color(t.foreground))
-        .tooltip(`${nav?.detailOverlay ? "Peek" : "Focus"} ${label} · ${a.status}`)
-        .on_click((_e, cx) => { cx.stop_propagation(); this.openAgentLink(a.address, "agent", nav); })
+        .tooltip(`Peek ${label} · ${a.status}`)
+        .on_click((_e, cx) => { cx.stop_propagation(); bigPeek(this, a.address, nav); })
         .child(div().flex_none().size(6).rounded_full().bg(t[a.status] ?? t.dim))
         .child(div().truncate().child(label.replace(/^[^\p{L}\p{N}]+/u, "").slice(0, 60)));
     }
@@ -1004,7 +1005,7 @@ export default class TaskBoard extends View {
     const subsDone = task.subs.filter((s) => s.done).length;
     const tooltip = [task.notes.join("\n"), task.subs.length ? task.subs.map((s) => `${s.done ? "☑" : "☐"} ${s.text}`).join("\n") : ""]
       .filter(Boolean).join("\n\n");
-    const chip = this.agentChip(t, task, machine, root, colName);
+    const chip = this.agentChip(t, task, machine, root, colName, { project: root?.split(/[\\/]/).filter(Boolean).pop(), machine });
     const timing = this.timingLine(t, task, colName, now);
     // Overdue but the agent is still alive: offer a nudge — hc sends the agent
     // a short re-estimate request. The file stays the agent's to write.
@@ -1034,6 +1035,11 @@ export default class TaskBoard extends View {
     // dialog straight into start mode; the file itself is never the trigger.
     const agentRes = task.meta.agent ? this.resolveAgent(task.meta.agent, machine) : null;
     const deadAgent = agentRes?.kind === "dead";
+    const target = chip && (agentRes && !deadAgent ? agentRes : this.closestLive(machine, root));
+    const terminal = target?.agent?.address ?? target?.term?.address;
+    const pane = terminal && (this._fleet?.panesList ?? panes()).find((p) => p.terminal === terminal);
+    const shell = terminal && this.shellButton(t, terminal, pane?.pane,
+      pane ? null : this.peekKeepSpace(terminal, target.agent?.parent ?? target.term?.parent));
     const canStart = (colName === "Next" || colName === "Backlog") && !deadAgent;
     const orphaned = !canStart && colName !== "Done" && colName !== "Cancelled" && deadAgent;
     let actionBtn = null;
@@ -1101,7 +1107,8 @@ export default class TaskBoard extends View {
         .when(pri !== "med", (el) => el.child(this.statusPill(t, PRIORITY_LABEL[pri], priColor, `Task priority: ${PRIORITY_LABEL[pri]}`)))
         .when(Boolean(badge), (el) => el.child(div().flex_none().max_w(110).truncate().text_size(10).text_color(t.muted)
           .border(1).border_color(t.border).rounded(4).px(5).py(1).tooltip(badge).child(badge)))
-        .when(Boolean(chip), (el) => el.child(chip))
+        .when(Boolean(chip), (el) => el.child(h_flex().flex_1().min_w(0).gap(4).items_center()
+          .child(chip).when(Boolean(shell), (row) => row.child(shell))))
         .when(task.subs.length > 0, (el) => el.child(
           h_flex().flex_none().h(20).px(6).rounded(5).items_center().bg(t.raised)
             .text_size(10.5).text_color(subsDone === task.subs.length ? t.done : t.dim)
@@ -2836,14 +2843,7 @@ export default class TaskBoard extends View {
           if (tb) { locText = `“${tb.name}” · ${sp.name}`; break; }
         }
       }
-      if (hit || space) {
-        shellButton = h_flex().h(22).px(7).flex_none().items_center().rounded(5)
-          .border(1).border_color(t.accent).bg(t.selected).text_size(10.5).font_semibold().text_color(t.accent)
-          .cursor_pointer().hover((s) => s.bg(t.hover))
-          .tooltip("Open shell tab")
-          .on_click((e, cx) => { cx.stop_propagation(); this.goToShell(terminal, hit?.pane, space, [props().overlay]); })
-          .child("↗ shell");
-      }
+      shellButton = this.shellButton(t, terminal, hit?.pane, space, props().overlay);
     }
     const timing = this.timingLine(t, fakeTask, d.col, Date.now());
     const colColor = t[{ Backlog: "dim", Next: "idle", Doing: "working", Blocked: "blocked", Done: "done" }[d.col] ?? "dim"] ?? t.dim;
