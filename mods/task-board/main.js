@@ -2837,8 +2837,9 @@ export default class TaskBoard extends View {
         }
       }
       if (hit || space) {
-        shellButton = div().h(20).px(5).flex_none().rounded(5).text_size(10.5).text_color(t.muted)
-          .cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
+        shellButton = h_flex().h(22).px(7).flex_none().items_center().rounded(5)
+          .border(1).border_color(t.accent).bg(t.selected).text_size(10.5).font_semibold().text_color(t.accent)
+          .cursor_pointer().hover((s) => s.bg(t.hover))
           .tooltip("Open shell tab")
           .on_click((e, cx) => { cx.stop_propagation(); this.goToShell(terminal, hit?.pane, space, [props().overlay]); })
           .child("↗ shell");
