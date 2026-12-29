@@ -25,6 +25,7 @@ const PRIORITY_LEVELS = ["critical", "high", "med", "low"];
 const TYPE_KEYS = ["dev", "analysis", "plan", "docs", "chore"];
 const TYPE_LABEL = { dev: "Development", analysis: "Analysis", plan: "Planning", docs: "Documentation", chore: "Chore" };
 const TYPE_EMOJI = { dev: "🛠", analysis: "🔍", plan: "📋", docs: "📝", chore: "🧹" };
+const TYPE_ICON = { dev: "icon-type-dev", analysis: "icon-type-analysis", plan: "icon-type-plan", docs: "icon-type-docs", chore: "icon-type-chore" };
 // Identity hues, not theme tokens — same tradeoff the workspace violet makes:
 // solarized values stay legible on both light and dark surfaces, while dev and
 // chore ride theme tokens because blue-is-primary and gray-is-neutral everywhere.
@@ -644,7 +645,7 @@ export default class TaskBoard extends View {
   // A Doing/Blocked task with no `agent:` line is not silently ownerless: say
   // so, and offer the nearest live project session only as a navigation pointer.
   // The file remains the source of truth; clicking never assigns the task.
-  missingAgentChip(t, machine, root) {
+  missingAgentChip(t, machine, root, onJump = null) {
     const near = this.closestLive(machine, root);
     if (!near) {
       return h_flex().flex_1().min_w(0).gap(5).items_center().text_size(10.5).text_color(t.dim)
@@ -665,14 +666,15 @@ export default class TaskBoard extends View {
       .on_click((_e, cx) => {
         cx.stop_propagation();
         run(near.kind === "agent" ? "agent.focus" : "terminal.peek", { terminal: addr });
+        if (near.kind === "agent") onJump?.(cx);
       })
       .child(div().flex_none().size(6).rounded_full().bg(t.dim))
       .child(div().truncate().child(`unassigned · nearest ${short}`));
   }
 
-  agentChip(t, task, machine, root, colName = null) {
+  agentChip(t, task, machine, root, colName = null, onJump = null) {
     if (!task.meta.agent) {
-      return (colName === "Doing" || colName === "Blocked") ? this.missingAgentChip(t, machine, root) : null;
+      return (colName === "Doing" || colName === "Blocked") ? this.missingAgentChip(t, machine, root, onJump) : null;
     }
     const r = this.resolveAgent(task.meta.agent, machine);
     if (!r) return null;
@@ -696,6 +698,7 @@ export default class TaskBoard extends View {
         .on_click((_e, cx) => {
           cx.stop_propagation();
           run(near.kind === "agent" ? "agent.focus" : "terminal.peek", { terminal: addr });
+          if (near.kind === "agent") onJump?.(cx);
         })
         .child(div().flex_none().size(6).rounded_full().bg(t.dim))
         .child(div().truncate().child(`${r.ref} · ended → ${short}`));
@@ -708,7 +711,7 @@ export default class TaskBoard extends View {
         .text_color(t.muted)
         .hover((s) => s.text_color(t.foreground))
         .tooltip(`Focus ${label} · ${a.status}`)
-        .on_click((_e, cx) => { cx.stop_propagation(); run("agent.focus", { terminal: a.address }); })
+        .on_click((_e, cx) => { cx.stop_propagation(); run("agent.focus", { terminal: a.address }); onJump?.(cx); })
         .child(div().flex_none().size(6).rounded_full().bg(t[a.status] ?? t.dim))
         .child(div().truncate().child(label.replace(/^[^\p{L}\p{N}]+/u, "").slice(0, 60)));
     }
@@ -847,11 +850,19 @@ export default class TaskBoard extends View {
     // styling drops off — the priority pill still carries the information.
     const finalCol = colName === "Done" || colName === "Cancelled";
     const alarm = pri === "critical" && !finalCol;
+    // Click follows the live truth: a task with a living agent is its terminal
+    // — peeking shows the work itself without leaving the board. Everything
+    // else still opens the detail dialog. Final columns are review, not live
+    // work, so they keep the dialog even if an agent happens to linger.
+    const peekClick = agentRes?.kind === "agent" && !finalCol;
     return v_flex().px(12).py(9).gap(6).rounded(10).flex_none()
       .bg(alarm ? t.blocked + "0D" : pri === "low" ? t.raised : t.background)
       .border(1).border_color((alarm || pri === "high") ? priColor : (t[COLORS[colName]] ?? t.dim) + "59").cursor_pointer()
       .hover((x) => x.border_color((alarm || pri === "high") ? priColor : (t[COLORS[colName]] ?? t.dim)))
-      .on_click(() => this.openDetail(task, colName, machine, badge, root, spaceId, null, pri))
+      .on_click(() => {
+        if (peekClick) run("terminal.peek", { terminal: agentRes.agent.address });
+        else this.openDetail(task, colName, machine, badge, root, spaceId, null, pri);
+      })
       .when(Boolean(tooltip), (el) => el.tooltip(wrapTip(tooltip)))
       .child(h_flex().gap(6).items_start()
         .child((() => {
@@ -874,6 +885,12 @@ export default class TaskBoard extends View {
           return div().flex_1().min_w(0).font_medium().text_color(t.foreground)
             .child(shown ? `${shown} ${text}` : text);
         })())
+        .when(peekClick, (el) => el.child(div().flex_none().text_size(11).cursor_pointer()
+          .text_color(t.dim)
+          .hover((x) => x.text_color(t.foreground))
+          .tooltip("Open the task details — clicking the card peeks at the live agent instead")
+          .on_click((e, cx) => { cx.stop_propagation(); this.openDetail(task, colName, machine, badge, root, spaceId, null, pri); })
+          .child("detail")))
         .child(this.cardCopy(t, task, machine, badge)))
       .when(Boolean(timing), (el) => el.child(timing))
       // Status row: read-only facts about the task. Actions live on their own
@@ -926,13 +943,16 @@ export default class TaskBoard extends View {
   // popover would not do on an inside press.
   filterDD(t, kind, currentLabel, active, items, pick, maxW = 140) {
     const open = this.openDD === kind;
-    const icon = { m: "icon-machine", s: "icon-workspace", p: "icon-project" }[kind.replace(/^nt/, "")];
+    const bareKind = kind.replace(/^nt/, "");
+    const selected = items.find((it) => it.on);
+    const icon = selected?.icon ?? { m: "icon-machine", s: "icon-workspace", p: "icon-project" }[bareKind];
+    const iconColor = selected?.iconColor ?? { m: t.accent, s: "#6c71c4", p: t.working }[bareKind] ?? t.dim;
     const trigger = h_flex().h(24).px(9).rounded(6).flex_none().items_center().gap(5).cursor_pointer()
       .text_size(11).text_color(active ? t.foreground : t.muted)
       .border(1).border_color(open ? t.accent : t.border)
       .when(active, (el) => el.bg(t.selected))
       .hover((x) => x.bg(t.hover))
-      .when(Boolean(icon), (el) => el.child(svg(`mods/task-board/${icon}.svg`).size(13).flex_none().text_color({ m: t.accent, s: "#6c71c4", p: t.working }[kind] ?? t.dim)))
+      .when(Boolean(icon), (el) => el.child(svg(`mods/task-board/${icon}.svg`).size(13).flex_none().text_color(iconColor)))
       .child(div().flex_none().max_w(maxW).truncate().child(currentLabel))
       .child(div().flex_none().text_size(8).text_color(t.dim).child("▾"));
     const panel = v_flex().w(230).max_h(300).overflow_y_scroll().p(4).gap(1)
@@ -943,6 +963,7 @@ export default class TaskBoard extends View {
         .hover((x) => x.bg(t.hover))
         .on_click((_e, cx) => { cx.stop_propagation(); pick(it.key, cx); this.openDD = null; cx.notify(); })
         .when(Boolean(it.dot), (el) => el.child(div().flex_none().size(7).rounded_full().bg(it.dot)))
+        .when(Boolean(it.icon), (el) => el.child(svg(`mods/task-board/${it.icon}.svg`).size(12).flex_none().text_color(it.iconColor ?? t.dim)))
         .child(div().flex_1().min_w(0).truncate().child(it.label))
         .when(Boolean(it.hint), (el) => el.child(div().flex_none().text_size(10).text_color(t.dim).child(it.hint)))
         .when(Boolean(it.add), (el) => el.child(div().flex_none().px(3).py(1).rounded(3).cursor_pointer()
@@ -1003,7 +1024,7 @@ export default class TaskBoard extends View {
           .when(enabled, (el) => el.cursor_pointer().hover((x) => x.bg(t.hover))
             .tooltip(`${TYPE_LABEL[id]} — ${on ? "click again to clear" : "set as the task type"}`)
             .on_click((e, cx) => { cx.stop_propagation(); pick(on ? null : id, cx); cx.notify(); }))
-          .child(div().flex_none().text_size(13).child(TYPE_EMOJI[id]))
+          .child(svg(`mods/task-board/${TYPE_ICON[id]}.svg`).size(12).flex_none().text_color(color))
           .child(id);
       }));
   }
@@ -1731,7 +1752,7 @@ export default class TaskBoard extends View {
     return div().flex_none().text_size(11).cursor_pointer()
       .text_color(copied ? t.done : t.dim)
       .hover((x) => x.text_color(t.foreground))
-      .tooltip(copied ? "Copied" : "Copy title — click the card for more")
+      .tooltip(copied ? "Copied" : "Copy title")
       .on_click((e, cx) => {
         cx.stop_propagation();
         cx.write_to_clipboard(task.title);
@@ -2596,7 +2617,7 @@ export default class TaskBoard extends View {
     const currentTitle = this.detailTitle ?? d.title;
     const dd = { ...d, title: currentTitle };
     const fakeTask = { title: currentTitle, meta: d.meta ?? {}, notes: d.notes ?? [], subs: d.subs ?? [] };
-    const chip = this.agentChip(t, fakeTask, d.machine, d.root, d.col);
+    const chip = this.agentChip(t, fakeTask, d.machine, d.root, d.col, () => closeOverlay(props().overlay));
     // Where the session physically lives: the tab (and space) holding the
     // agent's pane — locating the session is half the reason to open the
     // detail at all. Null when the agent has no pane (sub-agent, dead).
@@ -3520,11 +3541,11 @@ export default class TaskBoard extends View {
     const typeItems = [
       { key: null, label: "All types", on: !fc.t },
       ...TYPE_KEYS.map((id) => ({
-        key: id, label: `${TYPE_EMOJI[id]} ${TYPE_LABEL[id]}`, on: fc.t === id,
-        dot: typeColor(t, id),
+        key: id, label: TYPE_LABEL[id], on: fc.t === id,
+        icon: TYPE_ICON[id], iconColor: typeColor(t, id),
       })),
     ];
-    const typeControl = this.filterDD(t, "typ", fc.t ? `${TYPE_EMOJI[fc.t]} ${TYPE_LABEL[fc.t]}` : "Type", Boolean(fc.t), typeItems, (k) => pickCascade("t", k));
+    const typeControl = this.filterDD(t, "typ", fc.t ? TYPE_LABEL[fc.t] : "Type", Boolean(fc.t), typeItems, (k) => pickCascade("t", k));
     const agentLens = showAgents ? this.agentLensItems(fc, curProj, q) : null;
     const agentsToggle = h_flex().id("agents-lens-toggle").h(24).px(8).rounded(6).flex_none().items_center().gap(5).cursor_pointer()
       .text_size(11).text_color(showAgents ? t.foreground : t.muted)
