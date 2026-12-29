@@ -34,6 +34,12 @@ function typeColor(t, key) {
   const c = TYPE_COLOR[key] ?? "dim";
   return c.startsWith("#") ? c : (t[c] ?? t.dim);
 }
+function typeTitleBadge(t, key) {
+  const color = typeColor(t, key);
+  return h_flex().size(18).flex_none().items_center().justify_center().rounded_full()
+    .bg(color + "24").border(1).border_color(color + "80")
+    .child(svg(`mods/task-board/${TYPE_ICON[key]}.svg`).size(13).flex_none().text_color(color));
+}
 // taskType: canonical key or null — unknown values are preserved in the file
 // but treated as untyped everywhere.
 function taskType(task) {
@@ -1059,9 +1065,7 @@ export default class TaskBoard extends View {
       .on_click(() => this.openDetail(task, colName, machine, badge, root, spaceId, null, pri))
       .child(h_flex().min_w(0).gap(6).items_center()
         .when(Boolean(tooltip), (el) => el.tooltip(wrapTip(tooltip)))
-        .when(Boolean(tt), (el) => el.child(h_flex().size(16).flex_none().items_center().justify_center().rounded(4)
-          .border(1).border_color(t.border)
-          .child(svg(`mods/task-board/${TYPE_ICON[tt]}.svg`).size(10).text_color(typeColor(t, tt)))))
+        .when(Boolean(tt), (el) => el.child(typeTitleBadge(t, tt)))
         .child(div().flex_1().min_w(0).truncate().font_medium().text_color(t.foreground).child(text)))
       .when(hasSignals, (el) => el.child(h_flex().gap(7).items_center().text_size(10)
         .when(Boolean(dotColor), (r) => r.child(div().flex_none().size(6).rounded_full().bg(dotColor)
@@ -1150,12 +1154,7 @@ export default class TaskBoard extends View {
           }
           return h_flex().flex_1().min_w(0).gap(6).items_start()
             .when(Boolean(tooltip), (el) => el.tooltip(wrapTip(tooltip)))
-            .when(Boolean(tt), (el) => {
-              const color = typeColor(t, tt);
-              return el.child(h_flex().size(16).flex_none().items_center().justify_center().rounded(4)
-                .border(1).border_color(t.border)
-                .child(svg(`mods/task-board/${TYPE_ICON[tt]}.svg`).size(10).text_color(color)));
-            })
+            .when(Boolean(tt), (el) => el.child(typeTitleBadge(t, tt)))
             .child(div().flex_1().min_w(0).font_medium().text_color(t.foreground).child(text));
         })())
         .child(this.cardCopy(t, task, machine, badge)))
@@ -3131,8 +3130,7 @@ export default class TaskBoard extends View {
               cx.timer.after(50, () => { this.titleInput?.focus(); });
             })
             .child(this.detailSectionCopy(t, "dtitle", currentTitle, "Copy title"))
-            .when(Boolean(curType), (el) => el.child(svg(`mods/task-board/${TYPE_ICON[curType]}.svg`)
-              .size(16).flex_none().text_color(typeColor(t, curType))))
+            .when(Boolean(curType), (el) => el.child(typeTitleBadge(t, curType)))
             .child(div().flex_1().min_w(0).truncate().text_size(15).font_semibold().text_color(t.foreground).child(displayTitle))
             .child(div().flex_none().text_size(11).text_color(t.dim).child("✎")))
         .child(div().flex_none().text_size(13).cursor_pointer().text_color(t.dim)
