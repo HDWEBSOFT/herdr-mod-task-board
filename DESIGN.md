@@ -257,3 +257,15 @@ review surface first — smaller type, with a compact/expand control — and it 
 auto-drafted from title and context but regenerates only until the user edits
 it; from then on their words win.
 
+## Quick-capture targets the column it was clicked in
+
+The in-column `＋ New task` button is not a shortcut to the same generic
+creation flow — a task created from a column lands in that column. Kanban
+muscle memory (Trello et al.) is that strong; a button that silently wrote
+into Next regardless would betray the affordance. The column travels:
+click → openNewTask(col) → props → validated in init → write paths, the
+agent prompt template and the footer hint all name it. Creation is only
+offered where new work enters (Backlog/Next/Doing): Blocked is a state you
+move into, Done/Cancelled are endings. The button rides the top of the
+column once the list is long enough that the bottom is a scroll away
+(≥ 6 cards), otherwise it appends after the last card.
