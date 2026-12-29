@@ -120,6 +120,47 @@ Whichever way, gitignore the file — it's working state, not history
 sharing the history with teammates is a legitimate choice; the board doesn't
 care either way.
 
+## Suggestion source settings
+
+In **Setup → Tracked projects**, select **Set up** under **Sources** on a
+project with no sources, or select its configured source count to manage them.
+The editor shows the machine and exact `.tasks.md` path before you save.
+Add, edit, or remove each source by its ID. Enter a clean HTTPS project URL,
+optional status/label filters, and a scan interval (default: one hour).
+**Task selection prompt** (formerly **Scope**) is the only multiline field:
+a few lines saying which tasks to suggest for this repo and which to skip
+are enough. **Environment file**, just below the URL, accepts an optional
+absolute path on the project machine. Use a private file outside the repo;
+enter the path, not the token.
+
+The settings live above the first column in the selected project's `.tasks.md`:
+
+```markdown
+# Tasks
+
+- suggest-source-orders-api: <HTTPS tracker project URL>
+- suggest-scope-orders-api: "Include API and database changes.\nSkip UI-only tasks."
+- suggest-prompt-encoding-orders-api: json
+- suggest-statuses-orders-api: Backlog, Todo
+- suggest-interval-orders-api: 2h
+
+## Backlog
+```
+
+Multiline prompts are stored as a JSON string on a single metadata line.
+Existing plain-text `suggest-scope-<source-id>` values still work.
+
+When an environment file is configured, `.tasks.md` holds only a
+`suggest-connection-<source-id>` reference. Its connection record is stored in
+`taskboard/connections/` under the local Herdr home, or under
+`~/.config/herdr-app/` on the remote project machine. Clear **Environment file**
+and save to unlink it. Neither changing nor removing a source edits the
+`.env` file. An old connection record can remain unreferenced.
+
+There is no `.tasks-setup.md`. Do not put tokens in the task file or URL.
+This editor does not open the `.env` file, fetch issues, run agents, create
+tasks, or install a scheduled job.
+
 ## How it finds projects
 
 Every terminal in every space on every connected machine is a candidate: the

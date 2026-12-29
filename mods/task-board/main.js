@@ -2,6 +2,7 @@ import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, Textarea, TextareaState, Input, InputState, Popover } from "gpui-base";
 import { agents, terminals, panes, spaces, run, theme, checking, window, readTextFile, writeTextFile, exec, appHome, home, hc, props, openOverlay, closeOverlay, layout } from "herdr";
 import { URL } from "url";
+import { createHash } from "crypto";
 
 // TaskBoard: renders every project's `.tasks.md` as an aggregated kanban.
 // Format spec: tasks-md.md in this mod folder (installed to
@@ -143,30 +144,43 @@ function parseProjectMeta(text) {
 }
 
 const SOURCE_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const SOURCE_PREFIX = "suggest-source-";
 const SOURCE_FIELDS = {
-  source: ["Project URL", "HTTPS project URL, without credentials or query parameters"],
-  scope: ["Scope", "Which work matters to this project?"],
-  statuses: ["Statuses", "Optional · comma-separated, e.g. Backlog, Todo"],
-  labels: ["Labels", "Optional · comma-separated"],
-  interval: ["Scan interval", "1h (default)"],
+  source: ["Project URL", "Paste the tracker link", "HTTPS project or board link, without credentials, query parameters or a fragment."],
+  scope: ["Task selection prompt", "Include API and database changes.\nSkip UI-only tasks.", "Tell the AI which tasks to suggest for this repo and which to skip. A few lines are enough."],
+  statuses: ["Statuses", "e.g. Todo, Working on it", "Optional · Exact tracker status names, separated by commas. Leave blank for no status filter."],
+  labels: ["Labels", "e.g. backend, bug", "Optional · Tracker label names, separated by commas. Leave blank for no label filter."],
+  interval: ["Scan interval", "1h", "Leave blank for 1h. Use m, h or d, e.g. 30m, 2h or 1d."],
 };
+const SOURCE_KEYS = [...Object.keys(SOURCE_FIELDS), "connection", "prompt-encoding"];
 
 function sourceHeader(text) {
   const end = text.search(/^[\t ]*##[\t ]+/m);
   return end === -1 ? text : text.slice(0, end);
 }
 
-function sourceSettings(header) {
-  const meta = parseProjectMeta(header);
-  const prefix = "suggest-source-";
-  return Object.keys(meta).filter((key) => key.startsWith(prefix)).map((key) => key.slice(prefix.length)).filter((id) => SOURCE_ID.test(id))
-    .map((id) => ({ id, values: Object.fromEntries(Object.keys(SOURCE_FIELDS).map((field) => [field, meta[`suggest-${field}-${id}`] ?? ""])) }));
+function sourceIds(meta) {
+  return Object.keys(meta).filter((key) => key.startsWith(SOURCE_PREFIX))
+    .map((key) => key.slice(SOURCE_PREFIX.length)).filter((id) => SOURCE_ID.test(id));
+}
+
+function sourceSettings(meta) {
+  return sourceIds(meta).map((id) => {
+    const values = Object.fromEntries(SOURCE_KEYS.map((field) => [field, meta[`suggest-${field}-${id}`] ?? ""]));
+    if (values["prompt-encoding"] === "json") {
+      try {
+        const prompt = JSON.parse(values.scope);
+        if (typeof prompt === "string") values.scope = prompt;
+      } catch { /* Keep the original value editable if the metadata was malformed. */ }
+    }
+    return { id, values };
+  });
 }
 
 function editSourceHeader(header, id, values, newline) {
   const lines = values ? Object.entries(values).filter(([key, value]) => value && (key !== "interval" || value !== "1h"))
     .map(([key, value]) => `- suggest-${key}-${id}: ${value}${newline}`).join("") : "";
-  const keys = Object.keys(SOURCE_FIELDS).join("|");
+  const keys = SOURCE_KEYS.join("|");
   const pattern = new RegExp(`^[\\t ]*[-*][\\t ]+suggest-(?:${keys})-${id}[\\t ]*:[^\\r\\n]*(?:\\r?\\n|$)`, "gm");
   let found = false;
   const updated = header.replace(pattern, () => {
@@ -2641,14 +2655,24 @@ export default class TaskBoard extends View {
     });
   }
 
+  async sourceConnectionPath(machine, connection) {
+    const base = machine ? await this.machineHome(machine) : appHome();
+    if (!base) throw new Error("Could not find the project machine's home folder for connection settings.");
+    return `${base}${machine ? "/.config/herdr-app" : ""}/taskboard/connections/${connection}.json`;
+  }
+
   saveSourceSetup(s, cx, removeId = null) {
     if (s.busy || s.header == null) return;
     const draft = s.draft;
     const id = removeId ?? draft.id ?? draft.key.value().trim();
     let values = null;
+    let environmentPath = "";
     s.error = s.notice = null;
     if (!removeId) {
-      values = Object.fromEntries(Object.entries(draft.inputs).map(([key, input]) => [key, input.value().replace(/\s+/g, " ").trim()]));
+      values = Object.fromEntries(Object.entries(draft.inputs).map(([key, input]) => {
+        const value = input.value();
+        return [key, (key === "scope" ? value.replace(/\r\n?|\u2028|\u2029/g, "\n") : value.replace(/\s+/g, " ")).trim()];
+      }));
       const reject = (message) => { s.error = message; cx.notify(); };
       if (id.length > 48 || !SOURCE_ID.test(id)) return reject("Use a source ID with lowercase letters, digits and hyphens, e.g. orders-api (up to 48 characters).");
       if (!draft.id && editSourceHeader(s.header, id, null, "\n") !== s.header) return reject("That source ID is already used in this project.");
@@ -2657,8 +2681,23 @@ export default class TaskBoard extends View {
       if (!/^https:\/\/[^/@]+(?:\/|$)/i.test(values.source) || !url?.hostname || /[?#\s\\]/.test(values.source)) {
         return reject("Enter the HTTPS project URL without login details, query parameters or a fragment.");
       }
-      if (!values.scope) return reject("Enter what this project should look for in the source.");
+      if (!values.scope) return reject("Enter a task selection prompt: describe which tasks this project should pick up or skip.");
+      if (values.scope.includes("\n")) {
+        // Keep the prompt on one metadata line without reinterpreting legacy scope text.
+        values.scope = JSON.stringify(values.scope);
+        values["prompt-encoding"] = "json";
+      }
       if (values.interval && !/^[1-9]\d*[mhd]$/.test(values.interval)) return reject("Use a positive interval like 30m, 2h or 1d, or leave it blank for 1h.");
+      environmentPath = draft.environmentFile.value().trim();
+      if (environmentPath && (!/^(?:\/|[A-Za-z]:[\\/])/.test(environmentPath) || /[\x00-\x1f\x7f]/.test(environmentPath) || /[\\/]$/.test(environmentPath) || /^[A-Za-z]:\/\//.test(environmentPath))) {
+        return reject("Enter an absolute file path on the machine shown above. Do not enter a token or a URL.");
+      }
+      values.connection = environmentPath
+        ? `env-${createHash("sha256").update(JSON.stringify([s.path, id, values.source, environmentPath])).digest("hex")}`
+        : draft.envError ? draft.connection : "";
+      if (draft.envError && !environmentPath && values.source !== draft.sourceUrl) {
+        return reject("Enter the environment file for the new project URL before saving.");
+      }
     }
     s.busy = true;
     cx.notify();
@@ -2669,6 +2708,21 @@ export default class TaskBoard extends View {
         const header = sourceHeader(text);
         if (header !== s.header) throw new Error("The project header changed. Reload the file before saving again.");
         const next = editSourceHeader(header, id, values, text.includes("\r\n") ? "\r\n" : "\n");
+        if (environmentPath) {
+          // Save the machine-local record before publishing its reference. A failed
+          // header save cannot change the credentials of the previously saved source.
+          const path = await this.sourceConnectionPath(s.machine, values.connection);
+          const content = JSON.stringify({ environmentFile: environmentPath }) + "\n";
+          const current = await readTextFile(path, { on: s.machine });
+          if (current != null && current !== content) throw new Error("The connection file already exists with different contents.");
+          if (current == null) {
+            if (!s.machine) await writeTextFile(path, content, null);
+            else {
+              const r = await exec("sh", ["-c", 'umask 077; mkdir -p "${1%/*}" && (set -C; printf "%s" "$2" > "$1")', "sh", path, content], { on: s.machine, timeout: 8000 });
+              if (r.code !== 0) throw new Error("Could not save the connection settings on the project machine. Nothing was changed in .tasks.md.");
+            }
+          }
+        }
         if (next !== header) {
           const body = text.slice(header.length);
           if (!s.machine) await writeTextFile(s.path, next + body, text);
@@ -2704,29 +2758,63 @@ export default class TaskBoard extends View {
       const draft = {
         id: source?.id ?? null,
         key: source ? null : InputState.new({ placeholder: "e.g. orders-api" }),
-        inputs: Object.fromEntries(Object.entries(SOURCE_FIELDS).map(([field, [, placeholder]]) => [field,
-          InputState.new({ value: source?.values[field] || (field === "interval" ? "1h" : ""), placeholder })])),
+        inputs: Object.fromEntries(Object.entries(SOURCE_FIELDS).map(([field, [, placeholder]]) => {
+          const value = source?.values[field] || (field === "interval" ? "1h" : "");
+          return [field, field === "scope" ? TextareaState.new({ value, placeholder, rows: 4 }) : InputState.new({ value, placeholder })];
+        })),
+        environmentFile: InputState.new({ placeholder: "e.g. /home/me/.secrets/tracker.env" }),
+        envLoading: Boolean(source?.values.connection),
+        connection: source?.values.connection,
+        sourceUrl: source?.values.source,
       };
       s.draft = draft;
+      const connection = draft.connection;
+      if (connection) {
+        s.busy = true;
+        cx.spawn(async (cx) => {
+          try {
+            if (!/^env-[a-f0-9]{64}$/.test(connection)) throw new Error("Unknown connection ID.");
+            const file = await this.sourceConnectionPath(s.machine, connection);
+            const text = await readTextFile(file, { on: s.machine });
+            const path = JSON.parse(text)?.environmentFile;
+            if (typeof path !== "string" || !path) throw new Error("Connection path is missing.");
+            draft.environmentFile.set_value(path);
+          } catch {
+            draft.envError = "Could not load the saved environment path. Leave blank to keep the connection or enter a new path.";
+          } finally {
+            s.busy = draft.envLoading = false;
+            cx.notify();
+          }
+        });
+      }
       cx.notify();
       cx.timer.after(150, () => { if (s.draft === draft) (draft.key ?? draft.inputs.source).focus(); });
     };
-    const field = (label, input) => v_flex().flex_none().gap(3)
-      .child(div().text_size(11).font_semibold().text_color(t.muted).child(label))
-      .child(Input.new(input).h(27).px(8).rounded(6).border(1).border_color(t.input).bg(t.canvas).text_color(t.foreground));
+    const field = (label, input, hint, multiline = false) => v_flex().flex_none().gap(3)
+      .child(h_flex().flex_none().gap(8).items_start()
+        .child(div().flex_none().text_size(11).font_semibold().text_color(t.foreground).child(label))
+        .child(div().flex_1().min_w(0).text_size(11).text_color(t.muted).child(hint)))
+      .child((multiline ? Textarea.new(input).py(5) : Input.new(input).h(27))
+        .px(8).rounded(6).border(1).border_color(t.input).bg(t.canvas).text_color(t.foreground));
     const draft = s.draft;
-    const sources = s.header == null ? [] : sourceSettings(s.header);
+    const sources = s.header == null ? [] : sourceSettings(s.project.meta);
     const content = v_flex().flex_1().min_h(0).gap(8).px(2).overflow_y_scrollbar().mode("hover");
     if (draft) {
       content.child(draft.id
         ? div().flex_none().text_size(11).text_color(t.muted).child(`Editing ${draft.id}`)
-        : field("Source ID", draft.key));
-      content.children(Object.entries(SOURCE_FIELDS).map(([key, [label]]) => field(label, draft.inputs[key])));
+        : field("Source ID", draft.key, "Unique in this project. Lowercase letters, digits and single hyphens (up to 48 characters)."));
+      for (const [key, [label, , hint]] of Object.entries(SOURCE_FIELDS)) {
+        content.child(field(label, draft.inputs[key], hint, key === "scope"));
+        if (key === "source" && !draft.envLoading) content.child(field("Environment file", draft.environmentFile,
+          "Optional · Absolute path on the project machine, outside the repo. Enter the path, not the token.")
+          .when(Boolean(draft.envError), (el) => el.child(div().text_size(10.5).text_color(t.blocked).child(draft.envError))));
+      }
     } else if (s.header != null) {
       if (!sources.length) content.child(div().text_size(11).text_color(t.muted).child("No sources configured for this project."));
       content.children(sources.slice(0, s.limit).map((source) => v_flex().flex_none().gap(4).p(8).rounded(6).bg(t.canvas).border(1).border_color(t.border)
         .child(h_flex().gap(6).items_center()
           .child(div().flex_1().min_w(0).truncate().font_semibold().text_size(12).text_color(t.foreground).child(source.id))
+          .when(Boolean(source.values.connection), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child("Env file set")))
           .child(div().flex_none().text_size(11).text_color(t.dim).child(source.values.interval || "1h"))
           .child(button("Edit", (cx) => edit(source, cx)))
           .child(button(s.removing === source.id ? "Confirm removal" : "Remove", (cx) => {
@@ -2734,19 +2822,25 @@ export default class TaskBoard extends View {
             else { s.removing = source.id; cx.notify(); }
           })))
         .child(div().text_size(11).text_color(t.muted).child(source.values.source))
-        .when(Boolean(source.values.scope), (el) => el.child(div().text_size(11).text_color(t.dim).child(source.values.scope)))));
+        .when(Boolean(source.values.scope), (el) => el.child(div().truncate().text_size(11).text_color(t.dim).child(source.values.scope.replace(/\s+/g, " "))))));
       if (sources.length > s.limit) content.child(button("Show more", (cx) => { s.limit += 15; cx.notify(); }));
     }
     return div().size_full().bg(t.background).p(16).rounded(10).border(1).border_color(t.border).track_focus(this.handle)
       .child(v_flex().size_full().min_h(0).gap(10)
         .child(h_flex().flex_none().gap(8).items_center()
           .child(button("Back to setup", (cx) => { this.sourceSetup = null; cx.notify(); }))
-          .child(div().flex_1().min_w(0).truncate().text_size(15).font_semibold().text_color(t.foreground).child(`Suggestion sources — ${s.project.name}`))
+          .child(h_flex().flex_1().min_w(0).gap(6).items_center()
+            .child(svg("mods/task-board/icon-project.svg").size(14).flex_none().text_color(t.working))
+            .child(div().flex_1().min_w(0).truncate().text_size(15).font_semibold().text_color(t.foreground).child(`Suggestion sources — ${s.project.name}`)))
           .child(button("Close", () => closeOverlay(props().overlay))))
         .child(v_flex().flex_none().gap(3).p(8).rounded(6).bg(t.canvas).border(1).border_color(t.border)
-          .child(div().text_size(11).font_semibold().text_color(t.foreground).child(`Saves to ${s.machine || "this computer"}`))
+          .child(h_flex().gap(6).items_center()
+            .child(div().flex_none().text_size(11).text_color(t.muted).child("Saves to"))
+            .child(h_flex().h(22).min_w(0).px(7).gap(5).rounded(5).items_center().bg(t.selected)
+              .child(svg("mods/task-board/icon-machine.svg").size(13).flex_none().text_color(t.accent))
+              .child(div().min_w(0).truncate().text_size(11).font_semibold().text_color(t.foreground).child(s.machine || "this computer"))))
           .child(div().text_size(11).text_color(t.muted).child(s.path))
-          .child(div().text_size(10.5).text_color(t.dim).child("Only source settings are saved here. This editor does not connect, fetch tasks or schedule jobs.")))
+          .child(div().text_size(10.5).text_color(t.dim).child("This editor saves settings only. It does not open environment files, fetch tasks or schedule jobs.")))
         .child(content)
         .when(Boolean(s.error || s.notice || s.busy), (el) => el.child(div().flex_none().text_size(11)
           .text_color(s.error ? t.blocked : t.muted).child(s.error || s.notice || "Working…")))
@@ -2775,6 +2869,7 @@ export default class TaskBoard extends View {
   }
 
   helpBody(t) {
+    const projects = this.snap.projects ?? [];
     const untracked = this.snap.untracked ?? [];
     return v_flex().flex_1().min_h(0).gap(10).px(2).overflow_y_scrollbar().mode("hover")
       .child(v_flex().gap(4).flex_none()
@@ -2783,13 +2878,14 @@ export default class TaskBoard extends View {
         .child(this.snippetBlock(t, QUICK_PROMPT, QUICK_PROMPT, 170)))
       .child(v_flex().gap(4).flex_none()
         .child(div().font_semibold().text_color(t.foreground).child("Tracked projects"))
-        .children((this.snap.projects ?? []).map((info) => this.trackedRow(t, info))))
+        .child(projects.length ? this.setupProjectTable(t, projects, true)
+          : div().text_size(11.5).text_color(t.dim).child("No tracked projects.")))
       .child(v_flex().gap(4).flex_none()
         .child(div().font_semibold().text_color(t.foreground).child("One-click per project"))
         .child(div().text_size(11.5).text_color(t.dim).child(untracked.length
           ? "Install writes the spec onto the project's machine (if missing), adds the tracking instruction to the machine's GLOBAL agent configs (~/.pi/agent/AGENTS.md, ~/.claude/CLAUDE.md — covering every project at once; the repo's own AGENTS.md only when neither exists), creates a skeleton .tasks.md and git-excludes it — nothing existing is overwritten:"
           : "Every visible project is already tracked. New projects show up here with an Install button."))
-        .children(untracked.map((info) => this.untrackedRow(t, info))))
+        .when(untracked.length > 0, (el) => el.child(this.setupProjectTable(t, untracked, false))))
       .child(v_flex().gap(4).flex_none()
         .child(div().font_semibold().text_color(t.foreground).child("Global setup — every session, every project"))
         .child(div().text_size(11.5).text_color(t.dim)
@@ -2804,67 +2900,77 @@ export default class TaskBoard extends View {
           .child("Paste the same snippet into the project's AGENTS.md or CLAUDE.md. pi and Claude Code also read parent directories — one copy at your workspace root covers every project below it.")));
   }
 
-  trackedRow(t, info) {
-    const pkey = `${info.machine}|${info.root}`;
-    const state = this.installState[pkey];
-    const taskCount = info.columns.reduce((m, c) => m + c.tasks.length, 0);
-    const hasSources = Object.keys(info.meta ?? {}).some((key) => key.startsWith("suggest-source-"));
-    const armed = state === "arm-uninstall";
-    return h_flex().gap(6).items_center().flex_none()
-      .child(div().text_size(11.5).text_color(t.foreground).child(info.name))
-      .when(Boolean(info.machine), (el) => el.child(div().text_size(9.5).text_color(t.dim).child(info.machine)))
-      .child(div().text_size(10.5).text_color(t.dim).child(`${taskCount} task${taskCount === 1 ? "" : "s"}`))
-      .when(!state, (el) => el.child(h_flex().h(20).px(7).rounded(5).flex_none().items_center().cursor_pointer()
-        .text_size(10.5).border(1).border_color(t.border).text_color(t.foreground).hover((x) => x.bg(t.hover))
-        .tooltip(`Manage suggestion sources for ${info.root}/.tasks.md`)
+  setupProjectTable(t, projects, tracked) {
+    const row = (project, machine, tasks, sources, action) => h_flex().w_full().h(30).flex_none().gap(8).px(8).items_center()
+      .child(div().flex_1().min_w(0).child(project))
+      .child(div().w(116).flex_none().child(machine))
+      .child(div().w(44).flex_none().text_right().child(tasks))
+      .child(h_flex().w(92).flex_none().items_center().when(Boolean(sources), (el) => el.child(sources)))
+      .child(h_flex().w(112).flex_none().items_center().child(action));
+    const table = v_flex().w_full().flex_none().rounded(6).border(1).border_color(t.border).overflow_hidden().bg(t.canvas).text_size(11)
+      .child(row("Project", "Machine", tracked ? "Tasks" : "", tracked ? "Sources" : "", "Action")
+        .h(25).bg(t.raised).font_semibold().text_color(t.muted));
+    for (const info of projects) {
+      const pkey = `${info.machine}|${info.root}`;
+      const state = this.installState[pkey];
+      const armed = state === "arm-uninstall";
+      const taskCount = tracked ? info.columns.reduce((sum, column) => sum + column.tasks.length, 0) : 0;
+      const meta = info.meta ?? {};
+      const sourceCount = sourceIds(meta).length;
+      const machine = info.machine || "This computer";
+      const projectCell = h_flex().min_w(0).gap(5).items_center().tooltip(info.root)
+        .child(svg("mods/task-board/icon-project.svg").size(12).flex_none().text_color(t.working))
+        .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(info.name));
+      const machineCell = h_flex().min_w(0).gap(5).items_center().tooltip(machine)
+        .child(svg("mods/task-board/icon-machine.svg").size(12).flex_none().text_color(t.accent))
+        .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(machine));
+      const sources = tracked && (!state || state === "done") && h_flex().h(22).px(7).rounded(5).flex_none().items_center().cursor_pointer()
+        .border(1).border_color(sourceCount ? t.accent : t.border).text_color(sourceCount ? t.foreground : t.muted)
+        .when(sourceCount > 0, (el) => el.bg(t.selected).font_medium())
+        .hover((x) => x.bg(t.hover))
+        .tooltip(`${sourceCount ? `${sourceCount} configured` : "No sources configured"} · ${info.root}/.tasks.md`)
         .on_click((e, cx) => {
           cx.stop_propagation();
           this.sourceSetup = { project: info, machine: info.machine ?? null, path: `${info.root}/.tasks.md`, header: null, limit: 15 };
           this.loadSourceSetup(this.sourceSetup, cx);
         })
-        .child("Sources")))
-      .when(state === "uninstalled", (el) => el.child(div().text_size(10.5).text_color(t.done).child("✓ uninstalled")))
-      .when(state === "busy", (el) => el.child(div().text_size(10.5).text_color(t.dim).child("working…")))
-      .when(Boolean(state) && state !== "uninstalled" && state !== "busy" && !armed, (el) => el.child(
-        div().text_size(10.5).text_color(t.blocked).child(String(state))))
-      .when(!state || armed, (el) => el.child(
-        h_flex().h(20).px(7).rounded(5).flex_none().items_center().cursor_pointer()
-          .text_size(10.5).border(1).border_color(armed ? t.blocked : t.border).text_color(armed ? t.blocked : t.muted)
+        .child(sourceCount ? `${sourceCount} source${sourceCount === 1 ? "" : "s"}` : "Set up");
+      let action, detail;
+      if (!state || armed) {
+        const hasSources = Object.keys(meta).some((key) => key.startsWith(SOURCE_PREFIX));
+        action = h_flex().h(22).px(7).rounded(5).flex_none().items_center().cursor_pointer()
+          .border(1).border_color(armed ? t.blocked : t.border).text_color(armed ? t.blocked : tracked ? t.muted : t.accent)
           .hover((x) => x.bg(t.hover))
-          .tooltip(armed ? "Click again to confirm" : "Remove .tasks.md, the instruction line and the git-exclude entry")
+          .tooltip(tracked ? (armed ? "Click again to confirm" : "Remove .tasks.md, the instruction line and the git-exclude entry") : `Install into ${info.root}`)
           .on_click((e, cx) => {
             cx.stop_propagation();
-            if (!armed && (taskCount > 0 || hasSources)) {
+            if (tracked && !armed && (taskCount > 0 || hasSources)) {
               this.installState[pkey] = "arm-uninstall";
               cx.notify();
               return;
             }
-            cx.spawn(async (cx) => { await this.uninstall(info, cx); });
+            cx.spawn(async (cx) => { if (tracked) await this.uninstall(info, cx); else await this.install(info, cx); });
           })
-          .child(armed ? `remove file${hasSources ? " + sources" : ""}${taskCount ? ` + ${taskCount} task${taskCount === 1 ? "" : "s"}` : ""} — confirm?` : "× uninstall")));
-  }
-
-  untrackedRow(t, info) {
-    const pkey = `${info.machine}|${info.root}`;
-    const state = this.installState[pkey];
-    const detail = this.installDetail?.[pkey];
-    return h_flex().gap(6).items_center().flex_none()
-      .child(div().text_size(11.5).text_color(t.muted).child(info.name))
-      .when(Boolean(info.machine), (el) => el.child(div().text_size(9.5).text_color(t.dim).child(info.machine)))
-      .when(!state, (el) => el.child(
-        h_flex().h(20).px(7).rounded(5).flex_none().items_center().cursor_pointer()
-          .text_size(10.5).border(1).border_color(t.border).text_color(t.accent)
-          .hover((x) => x.bg(t.hover))
-          .tooltip(`Install into ${info.root}`)
-          .on_click((e, cx) => {
-            cx.stop_propagation();
-            cx.spawn(async (cx) => { await this.install(info, cx); });
-          })
-          .child("＋ install")))
-      .when(state === "busy", (el) => el.child(div().text_size(10.5).text_color(t.dim).child("installing…")))
-      .when(state === "done", (el) => el.child(div().text_size(10.5).text_color(t.done).child(`✓ ${detail ?? "installed"}`)))
-      .when(Boolean(state) && state !== "busy" && state !== "done", (el) => el.child(
-        div().text_size(10.5).text_color(t.blocked).child(String(state))));
+          .child(tracked ? (armed ? "Confirm removal" : "Uninstall") : "Install");
+        if (armed) {
+          const contents = [taskCount ? `${taskCount} task${taskCount === 1 ? "" : "s"}` : "", hasSources ? "source settings" : ""].filter(Boolean);
+          detail = `This removes .tasks.md${contents.length ? ` with ${contents.join(" and ")}` : ""}.`;
+        }
+      } else if (state === "busy") {
+        action = div().text_color(t.muted).child(tracked ? "Uninstalling…" : "Installing…");
+      } else if (state === "done" || state === "uninstalled") {
+        action = div().text_color(t.done).child(state === "done" ? "Installed" : "Uninstalled");
+        detail = this.installDetail?.[pkey];
+      } else {
+        action = div().text_color(t.blocked).child("Failed");
+        detail = String(state);
+      }
+      table.child(v_flex().flex_none().border_t(1).border_color(t.border)
+        .child(row(projectCell, machineCell, tracked ? String(taskCount) : "", sources, action).text_color(t.muted))
+        .when(Boolean(detail), (el) => el.child(div().px(8).pb(6).text_size(10.5)
+          .text_color(state === "done" ? t.muted : t.blocked).child(detail))));
+    }
+    return table;
   }
 
   render(cx) {
