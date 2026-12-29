@@ -288,7 +288,7 @@ export default class TaskBoard extends View {
       const nt = _props.newTask;
       // No props() calls in init — everything comes from the passed props.
       this.ntProjectsList = nt.projects ?? [];
-      const validPref = nt.preferred && nt.projects.some((x) => `${x.machine}|${x.root}` === nt.preferred) ? nt.preferred : null;
+      const validPref = nt.preferred && nt.projects.some((x) => `${x.machine ?? ""}|${x.root}` === nt.preferred) ? nt.preferred : null;
       // The column the task will be written into. Comes from the column the
       // quick-capture button was clicked in; the header button defaults it.
       this.ntCol = ["Backlog", "Next", "Doing"].includes(nt.col) ? nt.col : "Next";
@@ -297,12 +297,13 @@ export default class TaskBoard extends View {
       // the contextual guess; either way the entry must still exist.
       let lastP = null, lastT = null;
       try { lastP = localStorage.getItem("taskboard.newtask.project"); lastT = localStorage.getItem("taskboard.newtask.target"); } catch { }
-      const validLast = lastP && nt.projects.some((x) => `${x.machine}|${x.root}` === lastP) ? lastP : null;
-      this.ntProject = validLast ?? validPref ?? (nt.projects[0] ? `${nt.projects[0].machine}|${nt.projects[0].root}` : null);
+      const validLast = lastP && nt.projects.some((x) => `${x.machine ?? ""}|${x.root}` === lastP) ? lastP : null;
+      const validPreset = nt.preset && nt.projects.some((x) => `${x.machine ?? ""}|${x.root}` === nt.preset) ? nt.preset : null;
+      this.ntProject = validPreset ?? validLast ?? validPref ?? (nt.projects[0] ? `${nt.projects[0].machine ?? ""}|${nt.projects[0].root}` : null);
       this.ntTarget = "new";
       if (lastT === "none") this.ntTarget = "none";
       else if (lastT && lastT !== "new") {
-        const pj0 = nt.projects.find((x) => `${x.machine}|${x.root}` === this.ntProject);
+        const pj0 = nt.projects.find((x) => `${x.machine ?? ""}|${x.root}` === this.ntProject);
         const ok = pj0 && (nt.agents ?? []).some((a) => a.address === lastT && a.machine === (pj0.machine ?? null) && a.cwd && (a.cwd === pj0.root || a.cwd.startsWith(pj0.root + "/")));
         this.ntTarget = ok ? lastT : "new";
       }
@@ -738,7 +739,13 @@ export default class TaskBoard extends View {
         .on_click((_e, cx) => { cx.stop_propagation(); pick(it.key, cx); this.openDD = null; cx.notify(); })
         .when(Boolean(it.dot), (el) => el.child(div().flex_none().size(7).rounded_full().bg(it.dot)))
         .child(div().flex_1().min_w(0).truncate().child(it.label))
-        .when(Boolean(it.hint), (el) => el.child(div().flex_none().text_size(10).text_color(t.dim).child(it.hint)))));
+        .when(Boolean(it.hint), (el) => el.child(div().flex_none().text_size(10).text_color(t.dim).child(it.hint)))
+        .when(Boolean(it.add), (el) => el.child(div().flex_none().px(3).py(1).rounded(3).cursor_pointer()
+          .text_size(11).text_color(t.dim)
+          .hover((x) => x.bg(t.selected).text_color(t.accent))
+          .tooltip(`New task in ${it.label}`)
+          .on_click((e, cx) => { cx.stop_propagation(); this.openDD = null; it.add(); cx.notify(); })
+          .child("＋")))));
     return Popover.new(`fdd-${kind}`)
       .open(open)
       .on_open_change((o, cx) => { this.openDD = o ? kind : null; cx.notify(); })
@@ -1559,7 +1566,7 @@ export default class TaskBoard extends View {
   }
 
   ntSelProject() {
-    return this.ntProjects().find((x) => `${x.machine}|${x.root}` === this.ntProject) ?? null;
+    return this.ntProjects().find((x) => `${x.machine ?? ""}|${x.root}` === this.ntProject) ?? null;
   }
 
   ntAgentsIn(pj) {
@@ -1570,7 +1577,7 @@ export default class TaskBoard extends View {
 
   ntGenPrompt(nt) {
     const col = this.ntCol ?? "Next";
-    const pj = this.ntProjects().find((x) => `${x.machine}|${x.root}` === this.ntProject) ?? nt.projects[0];
+    const pj = this.ntProjects().find((x) => `${x.machine ?? ""}|${x.root}` === this.ntProject) ?? nt.projects[0];
     const title = (this.ntTitle?.value() ?? "").trim() || "(untitled task)";
     const notes = (this.ntNotes?.value() ?? "").trim();
     const ctxBlock = notes ? `\n\nContext the user wrote into the task notes:\n${notes}` : "";
@@ -1592,7 +1599,7 @@ export default class TaskBoard extends View {
     }
   }
 
-  openNewTask(col = null) {
+  openNewTask(col = null, scope = null) {
     const snap = this.snap ?? {};
     const tracked = (snap.projects ?? []).map((x) => ({ machine: x.machine ?? null, root: x.root, name: x.name, spaceId: x.spaceId, spaceName: x.spaceName, fresh: false, priority: projectPriority(x) }));
     const fresh = (snap.untracked ?? []).map((x) => ({ machine: x.machine ?? null, root: x.root, name: x.name, spaceId: x.spaceId, spaceName: x.spaceName, fresh: true, priority: "med" }));
@@ -1621,16 +1628,36 @@ export default class TaskBoard extends View {
       const myPane = panes().find((x) => x.pane === props()?.pane);
       if (myPane?.space) {
         const hit = projects.find((x) => x.spaceId === myPane.space);
-        if (hit) preferred = `${hit.machine}|${hit.root}`;
+        if (hit) preferred = `${hit.machine ?? ""}|${hit.root}`;
       }
     } catch { }
+    // Scope-targeted quick capture from the filter dropdowns: machine,
+    // workspace or project level. Coarse scopes resolve to the first project
+    // inside them — the cascade in the dialog is pre-narrowed the same way,
+    // so refining is one click. An explicit click beats the remembered and
+    // the contextual defaults.
+    let preset = null;
+    if (scope) {
+      const mkM = (x) => x.machine ?? "";
+      const mkS = (x) => `${mkM(x)}|${x.spaceId ?? ""}`;
+      const mkP = (x) => `${mkM(x)}|${x.root}`;
+      const byName = (a, b) => a.name.localeCompare(b.name);
+      if (scope.p && projects.some((x) => mkP(x) === scope.p)) preset = scope.p;
+      else if (scope.s) {
+        const hit = projects.filter((x) => mkS(x) === scope.s).sort(byName)[0];
+        if (hit) preset = mkP(hit);
+      } else if (scope.m != null) {
+        const hit = projects.filter((x) => mkM(x) === scope.m).sort(byName)[0];
+        if (hit) preset = mkP(hit);
+      }
+    }
     openSingletonOverlay(this, "newTask", {
       mod: "task-board",
       kind: "dialog",
       frame: "none",
       width: 880,
       height: 0.88,
-      props: { newTask: { projects, agents: agentsList, preferred, col } },
+      props: { newTask: { projects, agents: agentsList, preferred, col, preset } },
     });
   }
 
@@ -2494,16 +2521,16 @@ export default class TaskBoard extends View {
 
     const machineItems = [
       { key: null, label: "All machines", on: fc.m === null },
-      ...machines.map((m) => ({ key: m, label: m || "this computer", hint: `${projects.filter((x) => machKey(x) === m).length}`, on: fc.m === m })),
+      ...machines.map((m) => ({ key: m, label: m || "this computer", hint: `${projects.filter((x) => machKey(x) === m).length}`, on: fc.m === m, add: () => this.openNewTask(null, { m }) })),
     ];
     const spaceItems = [
       { key: null, label: "All workspaces", on: !fc.s },
-      ...spaceList.map((sp) => ({ key: sp.key, label: sp.name, hint: `${sp.n}`, on: fc.s === sp.key })),
+      ...spaceList.map((sp) => ({ key: sp.key, label: sp.name, hint: `${sp.n}`, on: fc.s === sp.key, add: () => this.openNewTask(null, { s: sp.key }) })),
     ];
     const projItems = [
       { key: null, label: "All projects", on: !fc.p },
       ...[...inSpace].sort((a, b) => a.name.localeCompare(b.name)).map((x) => ({
-        key: projKey(x), label: x.name, hint: x.machine ?? "", on: fc.p === projKey(x),
+        key: projKey(x), label: x.name, hint: x.machine ?? "", on: fc.p === projKey(x), add: () => this.openNewTask(null, { p: projKey(x) }),
       })),
     ];
     const priorityItems = [
