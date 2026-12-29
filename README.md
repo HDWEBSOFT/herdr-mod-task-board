@@ -50,9 +50,13 @@ reasoning behind all of this is in [DESIGN.md](DESIGN.md).
 - **Notes for whoever comes next.** **✎ note** appends a timestamped note to
   the task — the way to leave context when there is no agent to ask:
   "waiting for X", "review first", "paused because Y".
-- **Detail dialog.** Click any card: centered view with copy buttons per
-  part — title, notes, subtasks, or the whole task as paste-ready markdown.
-  The card's own small copy button copies just the title.
+- **Click follows the live truth.** A card whose task has a living agent
+  opens a nearly full-window quick-look of that agent's terminal — the work
+  itself, without leaving the board — while the card's small **detail**
+  button opens the traditional dialog. Cards without a live agent (and the
+  final columns) open the dialog directly: centered view with copy buttons
+  per part — title, notes, subtasks, or the whole task as paste-ready
+  markdown. The card's own small copy button copies just the title.
 - **Built-in onboarding.** The **⚙ Setup** panel lists projects that aren't
   tracked yet, each with a one-click **install** button that sets up global
   agent coverage on that machine first — plus copy-paste prompts and
@@ -65,8 +69,10 @@ reasoning behind all of this is in [DESIGN.md](DESIGN.md).
   your running agents overlay the board itself: working agents top the
   Doing column, agents waiting for you top Blocked, freshly finished ones
   sit in Done, and everything resting collects as slim one-line rows in a
-  virtual **Idle** column. The cards are read-only — click one and you are
-  looking at that agent, even on another machine. No status moves, no task
+  virtual **Idle** column. The cards are read-only — click one and a nearly
+  full-window quick-look opens over the board (with **go to** and close in
+  its bar), while the small **→** button jumps you to the agent itself,
+  even on another machine. No status moves, no task
   edits, no dialogs: the lens is a live overlay, never a write path, and a
   live agent never vanishes from the board — it only changes columns or
   disappears when its terminal closes.

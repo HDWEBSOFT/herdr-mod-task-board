@@ -98,9 +98,14 @@ two names (technical and human); no new state exists or is needed.
 
 The lens is read-only by design, and this is what keeps it honest. Agents
 are not tasks: they have no file state, so the cards move nothing, open no
-detail dialog and write nothing — clicking one only focuses the agent. The
-file remains the single write medium; the live world is only ever overlaid,
-never blended in.
+detail dialog and write nothing. The click split mirrors the attention
+economy: clicking a card quick-looks the agent in a nearly full-window
+overlay — cheap, in-place, impossible to misclick into navigation — while
+an explicit **→** button performs the committal jump. The same rule governs
+task cards: a task with a living agent *is* its terminal right now, so the
+click peeks there and a **detail** button carries the traditional dialog.
+The file remains the single write medium; the live world is only ever
+overlaid, never blended in.
 
 Two display rules follow from the attention hierarchy. First, prominence
 must fall as attention falls: working/blocked/done render as full cards
