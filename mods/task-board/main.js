@@ -1848,12 +1848,12 @@ export default class TaskBoard extends View {
       .child(copied ? "copied ✓" : label);
   }
 
-  detailSectionCopy(t, key, text) {
+  detailSectionCopy(t, key, text, tip = "Copy this section") {
     const copied = this.copiedAt?.[key] && Date.now() - this.copiedAt[key] < 4000;
     return div().flex_none().text_size(11).cursor_pointer()
       .text_color(copied ? t.done : t.dim)
       .hover((x) => x.text_color(t.foreground))
-      .tooltip(copied ? "Copied" : "Copy this section")
+      .tooltip(copied ? "Copied" : tip)
       .on_click((e, cx) => {
         cx.stop_propagation();
         cx.write_to_clipboard(text);
@@ -2103,7 +2103,8 @@ export default class TaskBoard extends View {
               cx.timer.after(50, () => { this.titleInput?.focus(); });
             })
             .child(div().flex_1().min_w(0).truncate().text_size(15).font_semibold().text_color(t.foreground).child(currentTitle))
-            .child(div().flex_none().text_size(11).text_color(t.dim).child("✎")))
+            .child(div().flex_none().text_size(11).text_color(t.dim).child("✎"))
+            .child(this.detailSectionCopy(t, "dtitle", currentTitle, "Copy title")))
         .child(div().flex_none().text_size(13).cursor_pointer().text_color(t.dim)
           .hover((x) => x.text_color(t.foreground)).tooltip("Close (Esc)")
           .on_click(close).child("✕")))
@@ -2120,7 +2121,6 @@ export default class TaskBoard extends View {
       .when(Boolean(chip), (el) => el.child(h_flex().flex_none().child(chip)))
       .child(secs)
       .child(h_flex().gap(8).items_center().flex_none().pt(2)
-        .child(this.detailCopyBtn(t, "dtitle", currentTitle, "Title"))
         .child(this.detailCopyBtn(t, "dall", d.raw, "All (markdown)"))
         .when(Boolean(d.root), (el) => el.child((() => {
           // Whether spawning makes sense depends on the work state: queued
