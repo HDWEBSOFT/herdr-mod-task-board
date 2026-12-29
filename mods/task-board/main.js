@@ -38,6 +38,7 @@ function typeTitleBadge(t, key) {
   const color = typeColor(t, key);
   return h_flex().size(18).flex_none().items_center().justify_center().rounded_full()
     .bg(color + "24").border(1).border_color(color + "80")
+    .tooltip(TYPE_LABEL[key])
     .child(svg(`mods/task-board/${TYPE_ICON[key]}.svg`).size(13).flex_none().text_color(color));
 }
 // taskType: canonical key or null — unknown values are preserved in the file
