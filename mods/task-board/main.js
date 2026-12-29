@@ -2121,7 +2121,7 @@ export default class TaskBoard extends View {
       .when(Boolean(chip), (el) => el.child(h_flex().flex_none().child(chip)))
       .child(secs)
       .child(h_flex().gap(8).items_center().flex_none().pt(2)
-        .child(this.detailCopyBtn(t, "dall", d.raw, "All (markdown)"))
+        .child(this.detailCopyBtn(t, "dall", d.raw, "Copy all (markdown)"))
         .when(Boolean(d.root), (el) => el.child((() => {
           // Whether spawning makes sense depends on the work state: queued
           // tasks get Start, a task whose agent died gets Restart, and a task
