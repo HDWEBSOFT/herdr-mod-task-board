@@ -53,6 +53,9 @@ reasoning behind all of this is in [DESIGN.md](DESIGN.md).
 - **Task details.** Click any task card to open its detail dialog. Copy the
   title, notes, subtasks, or the whole task as paste-ready markdown. The
   card's own small copy button copies just the title.
+- **Compact cards.** Turn on **Compact** to fit more tasks and live agents on
+  the board. Task cards still open Task Detail and keep their type icons and
+  Peek and Shell shortcuts where available. The board remembers your choice.
 - **Built-in onboarding.** The **⚙ Setup** panel lists projects that aren't
   tracked yet, each with a one-click **install** button that sets up global
   agent coverage on that machine first — plus copy-paste prompts and

@@ -1003,7 +1003,82 @@ export default class TaskBoard extends View {
     return 4;
   }
 
+  // The compact card: same identity in half the height — the title row plus
+  // one merged signal line. Scanning asks "does this need me, and which
+  // project/machine is it", so attention compresses to a single dot (red when
+  // it needs you, the agent's status color otherwise), priority keeps encoding
+  // itself in the border, and the only text left is what the person reads:
+  // overdue, subs, machine and project. Everything dropped — timing, actions,
+  // copy, the shell button — stays one click away: the click itself is
+  // unchanged and still opens the detail dialog.
+  cardCompact(t, task, colName, now, badge, machine, root, spaceId, priority = "med") {
+    const pri = PRIORITY_LEVELS.includes(priority) ? priority : "med";
+    const priColor = t[PRIORITY_COLOR[pri]] ?? t.dim;
+    const subsDone = task.subs.filter((s) => s.done).length;
+    const tooltip = [task.notes.join("\n"), task.subs.length ? task.subs.map((s) => `${s.done ? "☑" : "☐"} ${s.text}`).join("\n") : ""]
+      .filter(Boolean).join("\n\n");
+    const agentRes = task.meta.agent ? this.resolveAgent(task.meta.agent, machine) : null;
+    const finalCol = colName === "Done" || colName === "Cancelled";
+    const alarm = pri === "critical" && !finalCol;
+    const etaMs = parseTs(task.meta.eta);
+    const overdueMs = !finalCol && etaMs && etaMs < now ? now - etaMs : 0;
+    const orphaned = !finalCol && agentRes?.kind === "dead";
+    const inputNeeded = !orphaned && !finalCol && agentRes?.kind === "agent" && agentRes.agent.status === "blocked";
+    const needsYou = orphaned || inputNeeded;
+    const dotColor = needsYou ? t.blocked
+      : agentRes?.kind === "agent" ? (t[agentRes.agent.status] ?? t.dim)
+      : null;
+    const dotTip = orphaned ? "Needs you — the agent that owned this task is gone"
+      : inputNeeded ? "Input needed — the agent is waiting for an answer"
+      : agentRes?.kind === "agent" ? `Agent ${agentRes.agent.status}` : null;
+    const place = [machine, badge].filter(Boolean).join(" · ");
+    // The two quick shell buttons ride the row's empty right end: the popup
+    // peeks without leaving the board, the shell icon jumps there — same
+    // target resolution as the full card, icon-only because compact is scan
+    // mode and the row cannot spend width on labels.
+    const chipEquiv = Boolean(task.meta.agent) || colName === "Doing" || colName === "Blocked";
+    const target = chipEquiv ? (agentRes && agentRes.kind !== "dead" ? agentRes : this.closestLive(machine, root)) : null;
+    const terminal = target?.agent?.address ?? target?.term?.address;
+    const pane = terminal && (this._fleet?.panesList ?? panes()).find((x) => x.terminal === terminal);
+    const shellSpace = terminal && !pane ? this.peekKeepSpace(terminal, target.agent?.parent ?? target.term?.parent) : null;
+    const shellBtn = terminal && this.shellButton(t, terminal, pane?.pane, shellSpace);
+    const peekBtn = terminal && h_flex().h(18).px(4).flex_none().items_center().rounded(5)
+      .border(1).border_color(t.border).text_color(t.dim)
+      .cursor_pointer().hover((x) => x.bg(t.hover).text_color(t.foreground).border_color(t.dim))
+      .tooltip("Peek the shell in a popup — quick look without leaving the board")
+      .on_click((e, cx) => { cx.stop_propagation(); bigPeek(this, terminal); })
+      .child(svg("mods/workspace-chrome/monitor.svg").size(12).flex_none());
+    const hasSignals = Boolean(dotColor) || overdueMs > 0 || task.subs.length > 0 || Boolean(place) || Boolean(terminal);
+    const tt = taskType(task);
+    const prefix = tt && Object.values(TYPE_EMOJI).find((e) => task.title.startsWith(e + " "));
+    const text = prefix ? task.title.slice(prefix.length).trimStart() : task.title;
+    return v_flex().px(10).py(5).gap(3).rounded(10).flex_none()
+      .bg(alarm ? t.blocked + "0D" : pri === "low" ? t.raised : t.background)
+      .border(1).border_color((alarm || pri === "high") ? priColor : (t[COLORS[colName]] ?? t.dim) + "59").cursor_pointer()
+      .hover((x) => x.border_color((alarm || pri === "high") ? priColor : (t[COLORS[colName]] ?? t.dim)))
+      .on_click(() => this.openDetail(task, colName, machine, badge, root, spaceId, null, pri))
+      .child(h_flex().min_w(0).gap(6).items_center()
+        .when(Boolean(tooltip), (el) => el.tooltip(wrapTip(tooltip)))
+        .when(Boolean(tt), (el) => el.child(h_flex().size(16).flex_none().items_center().justify_center().rounded(4)
+          .border(1).border_color(t.border)
+          .child(svg(`mods/task-board/${TYPE_ICON[tt]}.svg`).size(10).text_color(typeColor(t, tt)))))
+        .child(div().flex_1().min_w(0).truncate().font_medium().text_color(t.foreground).child(text)))
+      .when(hasSignals, (el) => el.child(h_flex().gap(7).items_center().text_size(10)
+        .when(Boolean(dotColor), (r) => r.child(div().flex_none().size(6).rounded_full().bg(dotColor)
+          .when(Boolean(dotTip), (d) => d.tooltip(dotTip))))
+        .when(overdueMs > 0, (r) => r.child(div().flex_none().text_color(t.blocked)
+          .tooltip(`Past its eta by ${age(overdueMs)}`)
+          .child(`overdue ${age(overdueMs)}`)))
+        .when(task.subs.length > 0, (r) => r.child(div().flex_none().text_color(subsDone === task.subs.length ? t.done : t.dim)
+          .child(`☑${subsDone}/${task.subs.length}`)))
+        .when(Boolean(place), (r) => r.child(div().min_w(0).truncate().text_color(t.dim).child(place)))
+        .when(Boolean(terminal), (r) => r.child(div().flex_1()))
+        .when(Boolean(peekBtn), (r) => r.child(peekBtn))
+        .when(Boolean(shellBtn), (r) => r.child(shellBtn))))
+  }
+
   card(t, task, colName, now, badge, machine, root, spaceId, priority = "med") {
+    if (this.compact) return this.cardCompact(t, task, colName, now, badge, machine, root, spaceId, priority);
     const pri = PRIORITY_LEVELS.includes(priority) ? priority : "med";
     const priColor = t[PRIORITY_COLOR[pri]] ?? t.dim;
     const subsDone = task.subs.filter((s) => s.done).length;
@@ -1378,7 +1453,50 @@ export default class TaskBoard extends View {
         .child("→"));
   }
 
+  agentLensCardCompact(t, item, now) {
+    const a = item.agent;
+    const color = t[a.status] ?? t.dim;
+    const helperWorst = item.helpers.reduce((top, k) => agentUrgency(k.status) > agentUrgency(top) ? k.status : top, null);
+    const since = a.since ?? null;
+    const icon = agentAppIcon(a.program, 13, t);
+    const statusLabel = a.status === "blocked" ? "needs you" : a.status;
+    const tooltip = [
+      `${item.label} · ${statusLabel}`,
+      [item.place, item.machine, item.detail].filter(Boolean).join(" · "),
+      "Read-only live agent card — click to peek without leaving the board, the → button jumps there.",
+    ].filter(Boolean).join("\n");
+    return v_flex().px(10).py(4).gap(2).rounded(10).flex_none()
+      .bg(color + "14").border(2).border_color(a.pinned ? t.accent : color).cursor_pointer()
+      .hover((x) => x.bg(color + "26"))
+      .tooltip(tooltip)
+      .on_click((e, cx) => {
+        cx.stop_propagation();
+        bigPeek(this, a.address);
+      })
+      .child(h_flex().gap(5).items_center()
+        .child(h_flex().flex_none().h(15).px(4).rounded(4).items_center()
+          .text_size(8.5).font_semibold().text_color(color).bg(color + "40")
+          .child("AGENT"))
+        .child(div().flex_none().size(6).rounded_full().bg(color))
+        .when(Boolean(icon), (el) => el.child(icon))
+        .child(div().flex_1().min_w(0).truncate().font_medium().text_color(t.foreground).child(item.label))
+        .when(Boolean(a.pinned), (el) => el.child(svg("mods/workspace-chrome/pin.svg").size(10).flex_none().text_color(t.accent)))
+        .when(item.helpers.length > 0, (el) => el.child(div().flex_none().text_size(10).text_color(t[helperWorst] ?? t.dim)
+          .child(`+${item.helpers.length}`)))
+        .when(Boolean(item.machine), (el) => el.child(div().flex_none().max_w(64).truncate().text_size(10).text_color(t.dim).child(item.machine)))
+        .when(since != null, (el) => el.child(div().flex_none().text_size(10).text_color(t.dim).child(age(now - since))))
+        .child(h_flex().flex_none().h(15).px(4).rounded(4).items_center().cursor_pointer()
+          .text_size(9.5).text_color(t.dim).border(1).border_color(t.border)
+          .hover((x) => x.bg(t.hover).text_color(t.foreground).border_color(t.dim))
+          .tooltip("Jump to this agent")
+          .on_click((e, cx) => { cx.stop_propagation(); run("agent.focus", { terminal: a.address }); })
+          .child("→")))
+      .when(Boolean(item.detail), (el) => el.child(
+        div().min_w(0).truncate().text_size(11).text_color(t.dim).child(item.detail)));
+  }
+
   agentLensCard(t, item, now) {
+    if (this.compact) return this.agentLensCardCompact(t, item, now);
     const a = item.agent;
     const color = t[a.status] ?? t.dim;
     const helperWorst = item.helpers.reduce((top, k) => agentUrgency(k.status) > agentUrgency(top) ? k.status : top, null);
@@ -3705,6 +3823,9 @@ export default class TaskBoard extends View {
       if (this.showAgents === undefined) {
         try { const v = localStorage.getItem("taskboard.agents"); this.showAgents = v == null ? true : v === "1"; } catch { this.showAgents = true; }
       }
+      if (this.compact === undefined) {
+        try { this.compact = localStorage.getItem("taskboard.compact") === "1"; } catch { this.compact = false; }
+      }
     }
     const hiddenCols = this.hiddenCols ?? new Set();
     const showAgents = Boolean(this.showAgents);
@@ -3850,6 +3971,22 @@ export default class TaskBoard extends View {
       .child(div().flex_none().text_color(showAgents ? t.accent : t.dim).child(showAgents ? "☑" : "☐"))
       .child(`Agents${showAgents && agentLens ? ` · ${agentLens.visible}` : ""}`);
 
+    const compactOn = Boolean(this.compact);
+    const compactToggle = h_flex().id("compact-toggle").h(24).px(8).rounded(6).flex_none().items_center().gap(5).cursor_pointer()
+      .text_size(11).text_color(compactOn ? t.foreground : t.muted)
+      .border(1).border_color(compactOn ? t.accent : t.border)
+      .when(compactOn, (el) => el.bg(t.selected))
+      .hover((x) => x.bg(t.hover))
+      .tooltip("Compact cards — two rows instead of four: scanning density over detail. Click behavior is unchanged; everything dropped stays one click away in the detail dialog.")
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        this.compact = !this.compact;
+        try { localStorage.setItem("taskboard.compact", this.compact ? "1" : "0"); } catch { }
+        cx.notify();
+      })
+      .child(div().flex_none().text_color(compactOn ? t.accent : t.dim).child(compactOn ? "☑" : "☐"))
+      .child("Compact");
+
     const filterRow = h_flex().min_h(26).flex_none().items_center().gap(6)
       .child(this.filterDD(t, "m", fc.m === null ? "All machines" : fc.m || "this computer", fc.m !== null, machineItems, (k) => pickCascade("m", k)))
       .child(this.filterDD(t, "s", fc.s ? spaceNames.get(fc.s) ?? "workspace" : "All workspaces", Boolean(fc.s), spaceItems, (k) => pickCascade("s", k)))
@@ -3857,6 +3994,7 @@ export default class TaskBoard extends View {
       .child(priorityControl)
       .child(typeControl)
       .child(agentsToggle)
+      .child(compactToggle)
       .when(fc.m !== null || Boolean(fc.s) || Boolean(fc.p) || fc.pri !== null || Boolean(fc.t), (el) => el.child(h_flex().id("filter-reset").h(24).px(8).rounded(6).flex_none().items_center().cursor_pointer()
         .text_size(11).text_color(t.dim)
         .hover((x) => x.bg(t.hover).text_color(t.foreground))
