@@ -615,6 +615,22 @@ export default class TaskBoard extends View {
       .child(label);
   }
 
+  // How urgently a task needs the person, as a sort rank — the same signals
+  // the card surfaces as pills, so ordering and decoration never disagree.
+  // 0 agent-blocked (stalls until answered) · 1 orphaned (agent dead) ·
+  // 2 past eta · 3 paused · 4 nothing. Final columns never need attention.
+  attentionRank(item, colName, now) {
+    if (colName === "Done" || colName === "Cancelled") return 4;
+    const task = item.task;
+    const r = task.meta.agent ? this.resolveAgent(task.meta.agent, item.machine) : null;
+    if (r?.kind === "agent" && r.agent.status === "blocked") return 0;
+    if (r?.kind === "dead") return 1;
+    const etaMs = parseTs(task.meta.eta);
+    if (etaMs && etaMs < now) return 2;
+    if (r?.kind === "agent" && (r.agent.status === "idle" || r.agent.status === "done")) return 3;
+    return 4;
+  }
+
   card(t, task, colName, now, badge, machine, root, spaceId, priority = "med") {
     const pri = PRIORITY_LEVELS.includes(priority) ? priority : "med";
     const priColor = t[PRIORITY_COLOR[pri]] ?? t.dim;
@@ -807,10 +823,28 @@ export default class TaskBoard extends View {
               // that renders every card it has (Done grows forever) eventually
               // overruns it and the whole view is interrupted mid-build. Cap what a
               // column paints; the rest is one click away.
-              const sorted = col.name === "Done"
+              // Ordering answers the question the column exists for. Smart is
+              // the default: Doing/Blocked surface what needs the person first
+              // (the column's whole point), Next orders by what deserves a
+              // pickup, Backlog keeps file order because it is a curation
+              // space. The other modes are flat keys for when the person wants
+              // a uniform scan instead.
+              const PRI_RANK = { critical: 0, high: 1, med: 2, low: 3 };
+              const idx = new Map(col.tasks.map((it, i) => [it, i]));
+              const byFile = (a, b) => idx.get(a) - idx.get(b);
+              const byPri = (a, b) => (PRI_RANK[a.priority] ?? 2) - (PRI_RANK[b.priority] ?? 2);
+              const mode = this.sortMode ?? "smart";
+              let sorted;
+              if (col.name === "Done")
                 // Done is history — the freshest on top, not file order (agents append).
-                ? [...col.tasks].sort((a, b) => (parseTs(b.task.meta.done) ?? 0) - (parseTs(a.task.meta.done) ?? 0))
-                : col.tasks;
+                sorted = [...col.tasks].sort((a, b) => (parseTs(b.task.meta.done) ?? 0) - (parseTs(a.task.meta.done) ?? 0));
+              else if (mode === "file") sorted = col.tasks;
+              else if (mode === "priority") sorted = [...col.tasks].sort((a, b) => byPri(a, b) || byFile(a, b));
+              else if (mode === "eta") sorted = [...col.tasks].sort((a, b) => ((parseTs(a.task.meta.eta) ?? Infinity) - (parseTs(b.task.meta.eta) ?? Infinity)) || byFile(a, b));
+              else if (col.name === "Doing" || col.name === "Blocked")
+                sorted = [...col.tasks].sort((a, b) => (this.attentionRank(a, col.name, now) - this.attentionRank(b, col.name, now)) || byPri(a, b) || byFile(a, b));
+              else if (col.name === "Next") sorted = [...col.tasks].sort((a, b) => byPri(a, b) || byFile(a, b));
+              else sorted = col.tasks;
               const CAP = 15;
               const expanded = this.expandedCols?.has(col.name);
               const shown = expanded ? sorted : sorted.slice(0, CAP);
@@ -2437,6 +2471,9 @@ export default class TaskBoard extends View {
       this.colsInit = true;
       this.hiddenCols = new Set();
       try { this.hiddenCols = new Set(JSON.parse(localStorage.getItem("taskboard.cols") ?? "[]")); } catch { }
+      if (!this.sortMode) {
+        try { this.sortMode = localStorage.getItem("taskboard.sort") || "smart"; } catch { this.sortMode = "smart"; }
+      }
     }
     const hiddenCols = this.hiddenCols ?? new Set();
     const q = (this.searchInput?.value() ?? "").trim().toLowerCase();
@@ -2484,6 +2521,18 @@ export default class TaskBoard extends View {
           .on_open_change((o, cx) => { this.openDD = o ? "cols" : null; cx.notify(); })
           .trigger(trigger)
           .content(panel);
+      })())
+      .child((() => {
+        // Smart is the default lens; the other modes are an explicit override
+        // for a uniform scan. One control for the whole board — per-column
+        // knobs would spend chrome on a preference that is set once and left.
+        const MODES = [["smart", "Smart — needs you first in Doing"], ["file", "File order"], ["priority", "Priority"], ["eta", "ETA — soonest first"]];
+        const cur = this.sortMode ?? "smart";
+        const items = MODES.map(([k, label]) => ({ key: k, label, on: cur === k }));
+        return this.filterDD(t, "sort", cur === "smart" ? "Sort" : `Sort: ${MODES.find(([k]) => k === cur)?.[1]?.split(" —")[0] ?? cur}`, cur !== "smart", items, (k) => {
+          this.sortMode = k;
+          try { localStorage.setItem("taskboard.sort", k); } catch { }
+        });
       })())
       .child(div().flex_1())
       .child(h_flex().id("newtask-toggle").h(24).px(9).rounded(6).flex_none().items_center().cursor_pointer()
