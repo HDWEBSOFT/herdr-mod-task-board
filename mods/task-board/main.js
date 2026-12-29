@@ -840,6 +840,8 @@ export default class TaskBoard extends View {
         .child(div().min_w(0).truncate().text_size(11).text_color(t.muted).child(machine))))
       .when(Boolean(parent), (el) => el.child(div().truncate().text_color(t.dim).child(`from ${parent.name || parent.address}`)))
       .child(div().flex_1())
+      .child(div().flex_none().text_size(11).font_semibold().text_color(t.blocked)
+        .child("Don’t press Esc — it can interrupt the agent. Use × to close."))
       .when(homePane || Boolean(space), (el) => el.child(btn("tb-peek-go", homePane ? "↗ go to" : "↗ keep", (e, cx) => {
         cx.stop_propagation();
         this.goToShell(terminal, homePane?.pane, space, detail?.detailOverlay ? [detail.detailOverlay, overlay] : [overlay]);
