@@ -805,7 +805,7 @@ export default class TaskBoard extends View {
       .cursor_pointer().hover((s) => s.bg(t.hover))
       .tooltip("Open shell")
       .on_click((e, cx) => { cx.stop_propagation(); this.goToShell(terminal, pane, space, detailOverlay ? [detailOverlay] : []); })
-      .child(svg("mods/task-board/icon-type-dev.svg").size(12).flex_none().text_color(t.accent))
+      .child(svg("mods/task-board/icon-shell.svg").size(12).flex_none().text_color(t.accent))
       .when(Boolean(detailOverlay), (button) => button.gap(4).child("shell"));
   }
 
@@ -840,8 +840,9 @@ export default class TaskBoard extends View {
         .child(div().min_w(0).truncate().text_size(11).text_color(t.muted).child(machine))))
       .when(Boolean(parent), (el) => el.child(div().truncate().text_color(t.dim).child(`from ${parent.name || parent.address}`)))
       .child(div().flex_1())
-      .child(div().flex_none().text_size(11).font_semibold().text_color(t.blocked)
-        .child("Don’t press Esc — it can interrupt the agent. Use × to close."))
+      .child(h_flex().flex_none().items_center().gap(3).text_size(11).text_color(t.blocked)
+        .child(div().font_weight(700).child("Don’t press Esc"))
+        .child(div().child("— it can interrupt the agent. Use × to close.")))
       .when(homePane || Boolean(space), (el) => el.child(btn("tb-peek-go", homePane ? "↗ go to" : "↗ keep", (e, cx) => {
         cx.stop_propagation();
         this.goToShell(terminal, homePane?.pane, space, detail?.detailOverlay ? [detail.detailOverlay, overlay] : [overlay]);
@@ -1034,15 +1035,15 @@ export default class TaskBoard extends View {
       }
     }
     // Start/orphan actions: Next/Backlog offers a start; a non-Done task whose
-    // agent died is orphaned — "needs you" plus a restart. Both open the detail
-    // dialog straight into start mode; the file itself is never the trigger.
+    // agent died is orphaned, with a separate restart action. Start and restart
+    // both open a prompt for review; the file itself is never the trigger.
     const agentRes = task.meta.agent ? this.resolveAgent(task.meta.agent, machine) : null;
     const deadAgent = agentRes?.kind === "dead";
     const target = chip && (agentRes && !deadAgent ? agentRes : this.closestLive(machine, root));
     const terminal = target?.agent?.address ?? target?.term?.address;
     const pane = terminal && (this._fleet?.panesList ?? panes()).find((p) => p.terminal === terminal);
-    const shell = terminal && this.shellButton(t, terminal, pane?.pane,
-      pane ? null : this.peekKeepSpace(terminal, target.agent?.parent ?? target.term?.parent));
+    const shellSpace = terminal && !pane ? this.peekKeepSpace(terminal, target.agent?.parent ?? target.term?.parent) : null;
+    const shell = terminal && this.shellButton(t, terminal, pane?.pane, shellSpace);
     const canStart = (colName === "Next" || colName === "Backlog") && !deadAgent;
     const orphaned = !canStart && colName !== "Done" && colName !== "Cancelled" && deadAgent;
     let actionBtn = null;
@@ -1067,25 +1068,20 @@ export default class TaskBoard extends View {
       .on_click(() => this.openDetail(task, colName, machine, badge, root, spaceId, null, pri))
       .child(h_flex().gap(6).items_start()
         .child((() => {
-          // The type shows exactly once on a card: at the title, slightly
-          // smaller than the text. It is synthesized from metadata — the
-          // literal emoji prefix in the file is stripped from display so the
-          // two never double, and a type emoji the owner typed by hand gets
-          // the same treatment because it reads as the same claim.
           const tt = taskType(task);
-          let text = task.title, leadEmoji = null;
-          for (const e of Object.values(TYPE_EMOJI)) {
-            if (text === e || text.startsWith(e + " ")) { leadEmoji = e; text = text.slice(e.length).trimStart(); break; }
+          let text = task.title;
+          if (tt) for (const e of Object.values(TYPE_EMOJI)) {
+            if (text === e || text.startsWith(e + " ")) { text = text.slice(e.length).trimStart(); break; }
           }
-          const shown = tt ? TYPE_EMOJI[tt] : leadEmoji;
-          // Truly inline: the emoji leads the title string itself, so a
-          // wrapping title flows full-width from line two on. A separate
-          // block element (however small) eats the left column for every
-          // line. gpui text is single-style, so inline costs the size
-          // difference — flow wins.
-          return div().flex_1().min_w(0).font_medium().text_color(t.foreground)
+          return h_flex().flex_1().min_w(0).gap(6).items_start()
             .when(Boolean(tooltip), (el) => el.tooltip(wrapTip(tooltip)))
-            .child(shown ? `${shown} ${text}` : text);
+            .when(Boolean(tt), (el) => {
+              const color = typeColor(t, tt);
+              return el.child(h_flex().size(16).flex_none().items_center().justify_center().rounded(4)
+                .border(1).border_color(t.border)
+                .child(svg(`mods/task-board/${TYPE_ICON[tt]}.svg`).size(10).text_color(color)));
+            })
+            .child(div().flex_1().min_w(0).font_medium().text_color(t.foreground).child(text));
         })())
         .child(this.cardCopy(t, task, machine, badge)))
       .when(Boolean(timing), (el) => el.child(timing))
@@ -1103,9 +1099,8 @@ export default class TaskBoard extends View {
           h_flex().flex_none().h(20).px(6).rounded(5).items_center().bg(t.raised)
             .text_size(10.5).text_color(subsDone === task.subs.length ? t.done : t.dim)
             .child(`☑ ${subsDone}/${task.subs.length}`)))
-        .when(orphaned, (el) => el.child(this.statusPill(t, "needs you", t.blocked,
-          "The agent that owned this task is gone — click to restart with a fresh one",
-          (_e, cx) => { cx.stop_propagation(); this.openDetail(task, colName, machine, badge, root, spaceId, "restart", pri); })))
+        .when(orphaned, (el) => el.child(this.statusPill(t, "Agent ended", t.blocked,
+          "The assigned agent ended. Use Restart to hand the task to a new agent.")))
         .when(!orphaned && (colName === "Doing" || colName === "Blocked") && agentRes?.kind === "agent"
           && (agentRes.agent.status === "idle" || agentRes.agent.status === "done"),
           (el) => el.child(this.statusPill(t, "paused", t.dim,
@@ -1116,12 +1111,9 @@ export default class TaskBoard extends View {
         (el) => el.child(h_flex().gap(6).items_center().flex_wrap()
           .when(!orphaned && (colName === "Doing" || colName === "Blocked") && agentRes?.kind === "agent"
             && agentRes.agent.status === "blocked",
-            (el2) => el2.child(h_flex().flex_none().h(22).px(8).rounded_full().items_center().cursor_pointer()
-              .text_size(10.5).text_color(t.blocked).bg(t.blocked + "1F").border(1).border_color(t.blocked)
-              .hover((x) => x.bg(t.blocked + "33"))
-              .tooltip(`Agent is waiting for an answer in its terminal — click to jump there`)
-              .on_click((_e, cx) => { cx.stop_propagation(); run("agent.focus", { terminal: agentRes.agent.address }); })
-              .child("input needed →")))
+            (el2) => el2.child(this.statusPill(t, "Input needed", t.blocked,
+              shell ? "Agent is waiting for an answer — open its shell" : "Agent is waiting for an answer; its shell is unavailable",
+              shell ? (_e, cx) => { cx.stop_propagation(); this.goToShell(terminal, pane?.pane, shellSpace, []); } : null)))
           .when(Boolean(actionBtn), (el2) => el2.child(actionBtn))
           .when(Boolean(nudge), (el2) => el2.child(nudge))
           .when(orphaned && task.subs.length > 0 && subsDone === task.subs.length, (el2) => el2.child(
@@ -1203,7 +1195,7 @@ export default class TaskBoard extends View {
   // Types segment the same way priorities do, with two differences: five
   // choices, and clicking the active one clears back to untyped — untyped
   // is a normal state here, not a missing one.
-  typeGroup(t, current, pick, enabled = true, tip = null) {
+  typeGroup(t, current, pick, enabled = true, tip = null, equalWidth = false) {
     return h_flex().h(26).p(1).rounded(7).flex_none().self_start().items_center().gap(1)
       .border(1).border_color(t.border).bg(t.canvas)
       .when(Boolean(tip), (el) => el.tooltip(tip))
@@ -1213,7 +1205,8 @@ export default class TaskBoard extends View {
         // Only the end selections round, and only their outward corners —
         // a rounded lozenge floating mid-strip reads as a separate pill,
         // breaking the segmented silhouette.
-        const seg = h_flex().h(22).px(6).flex_none().items_center().gap(4);
+        const seg = h_flex().h(22).px(6).flex_none().items_center().gap(4)
+          .when(equalWidth, (el) => el.w(72).justify_center());
         if (i === 0) seg.rounded_l(5);
         else if (i === TYPE_KEYS.length - 1) seg.rounded_r(5);
         return seg
@@ -2841,6 +2834,8 @@ export default class TaskBoard extends View {
     const { activity, rest } = splitNotes(d.notes ?? []);
     const curPriority = this.detailPriority ?? d.priority ?? "med";
     const curType = this.detailType !== undefined ? this.detailType : taskType(fakeTask);
+    const titlePrefix = curType && Object.values(TYPE_EMOJI).find((emoji) => currentTitle.startsWith(emoji + " "));
+    const displayTitle = titlePrefix ? currentTitle.slice(titlePrefix.length).trimStart() : currentTitle;
     const pickType = (key, cx) => {
       if (!d.root || this.typeBusy) return;
       this.typeBusy = true;
@@ -3018,7 +3013,9 @@ export default class TaskBoard extends View {
               cx.timer.after(50, () => { this.titleInput?.focus(); });
             })
             .child(this.detailSectionCopy(t, "dtitle", currentTitle, "Copy title"))
-            .child(div().flex_1().min_w(0).truncate().text_size(15).font_semibold().text_color(t.foreground).child(currentTitle))
+            .when(Boolean(curType), (el) => el.child(svg(`mods/task-board/${TYPE_ICON[curType]}.svg`)
+              .size(16).flex_none().text_color(typeColor(t, curType))))
+            .child(div().flex_1().min_w(0).truncate().text_size(15).font_semibold().text_color(t.foreground).child(displayTitle))
             .child(div().flex_none().text_size(11).text_color(t.dim).child("✎")))
         .child(div().flex_none().text_size(13).cursor_pointer().text_color(t.dim)
           .hover((x) => x.text_color(t.foreground)).tooltip("Close (Esc)")
@@ -3040,7 +3037,7 @@ export default class TaskBoard extends View {
         .child(div().flex_1().min_w(8))
         .when(Boolean(timing), (el) => el.child(timing)))
       .when(Boolean(d.root), (el) => el.child(h_flex().gap(10).items_center().flex_none()
-        .child(this.typeGroup(t, curType, pickType, true, "Nature of the work — writes .tasks.md immediately; untyped is normal"))
+        .child(this.typeGroup(t, curType, pickType, true, "Nature of the work — writes .tasks.md immediately; untyped is normal", true))
         .child(div().flex_1().min_w(8))
         .child(this.priorityDD(t, curPriority, pickPriority))))
       .when(Boolean(this.priorityError), (el) => el.child(div().flex_none().text_size(10.5).text_color(t.blocked).child(this.priorityError)))
