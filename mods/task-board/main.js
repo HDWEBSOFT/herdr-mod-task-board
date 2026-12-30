@@ -622,7 +622,7 @@ function bigPeek(owner, address, detail = null, full = false) {
   // whole window when the content actually wants the room.
   const id = openOverlay({
     kind: "dialog",
-    width: full ? 0.92 : 800,
+    width: full ? 0.9 : 784,
     height: 0.9,
     layout: {
       type: "column",
