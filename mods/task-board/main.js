@@ -546,6 +546,36 @@ function hexLerp(from, to, t) {
   return "#" + mix.map((v) => v.toString(16).padStart(2, "0")).join("");
 }
 
+// What the person actually bound, not what we wish they did: the hints on the
+// peek bar read keys.json so they tell the truth on every platform — cmd on
+// macOS, whatever a Windows or Linux person chose — and vanish when unbound
+// rather than lying. Layout sections override the global one, as keys do.
+async function keyCombos() {
+  try {
+    const keys = JSON.parse(await readTextFile(`${appHome()}/keys.json`) ?? "{}");
+    const out = { size: null, close: null };
+    const scan = (sec) => {
+      if (!sec || typeof sec !== "object") return;
+      for (const [combo, cmd] of Object.entries(sec)) {
+        if (cmd === "task-board.peeksize") out.size = combo;
+        if (cmd === "overlay.close") out.close = combo;
+      }
+    };
+    scan(keys.global);
+    for (const [name, sec] of Object.entries(keys)) if (name.startsWith("layout:")) scan(sec);
+    return out;
+  } catch { return { size: null, close: null }; }
+}
+
+function formatCombo(combo, platform) {
+  if (!combo) return null;
+  const mac = platform === "macos";
+  const sym = { cmd: "⌘", alt: "⌥", shift: "⇧", ctrl: "⌃", enter: "⏎", escape: "⎋" };
+  const parts = combo.split("-");
+  if (mac) return parts.map((x) => sym[x] ?? x).join("");
+  return parts.map((x) => (x.length === 1 ? x : x[0].toUpperCase() + x.slice(1))).join("+");
+}
+
 function cwdInRoot(cwd, root) {
   if (!cwd || !root) return false;
   const trim = (x) => x.replace(/[\\/]+$/, "");
@@ -626,6 +656,7 @@ export default class TaskBoard extends View {
       // listener, and that listener already knows its overlay, terminal and
       // size — no shared bookkeeping. Board copies never register.
       const pb0 = _props.peekBar;
+      this.keyCombos = { size: null, close: null };
       cx.spawn(async (cx) => {
         for (;;) {
           const c = await nextCommand();
@@ -634,6 +665,10 @@ export default class TaskBoard extends View {
           if (overlay) closeOverlay(overlay);
           bigPeek(null, pb0.terminal, pb0.detail, !pb0.full);
         }
+      });
+      cx.spawn(async (cx) => {
+        this.keyCombos = await keyCombos();
+        cx.notify();
       });
       return;
     }
@@ -951,16 +986,29 @@ export default class TaskBoard extends View {
       .child(h_flex().flex_none().gap(4).items_center().children(crumbs))
       .when(Boolean(parent), (el) => el.child(div().truncate().text_color(t.dim).child(`from ${parent.name || parent.address}`)))
       .child(div().flex_1())
-      .child(h_flex().flex_none().h(20).px(6).rounded_full().items_center()
-        .bg(t.blocked + "1F").border(1).border_color(t.blocked + "66")
-        .text_size(10.5).font_semibold().text_color(t.blocked)
-        .tooltip("Esc goes to the agent and can interrupt it. Use × close instead.")
-        .child("Esc unsafe"))
-      .child(btn("tb-peek-size", pb.full ? "⤡ narrow" : "⤢ full", (e, cx) => {
-        cx.stop_propagation();
-        closeOverlay(overlay);
-        bigPeek(this, terminal, detail, !pb.full);
-      }, pb.full ? "Back to the narrow reading width" : "Expand the quick look to nearly the whole window"))
+      .child((() => {
+        const combo = formatCombo(this.keyCombos?.close, window()?.platform);
+        const pill = h_flex().flex_none().h(20).px(6).rounded_full().items_center().gap(3)
+          .bg(t.blocked + "1F").border(1).border_color(t.blocked + "66")
+          .text_size(10.5).text_color(t.blocked)
+          .tooltip(combo
+            ? `Esc goes to the agent and can interrupt it. ${combo} closes this quick look without touching it.`
+            : "Esc goes to the agent and can interrupt it. Use × close instead.");
+        if (!combo) return pill.font_semibold().child("Esc unsafe");
+        return pill
+          .child("Don't Esc to exit,")
+          .child(div().font_semibold().child(combo))
+          .child("instead");
+      })())
+      .child((() => {
+        const combo = formatCombo(this.keyCombos?.size, window()?.platform);
+        const label = (pb.full ? "⤡ narrow" : "⤢ full") + (combo ? ` ${combo}` : "");
+        return btn("tb-peek-size", label, (e, cx) => {
+          cx.stop_propagation();
+          closeOverlay(overlay);
+          bigPeek(this, terminal, detail, !pb.full);
+        }, pb.full ? `Back to the narrow reading width${combo ? ` (${combo})` : ""}` : `Expand the quick look to nearly the whole window${combo ? ` (${combo})` : ""}`);
+      })())
       .when(homePane || Boolean(space), (el) => el.child(btn("tb-peek-go", "↗ open", (e, cx) => {
         cx.stop_propagation();
         this.goToShell(terminal, homePane?.pane, space, detail?.detailOverlay ? [detail.detailOverlay, overlay] : [overlay]);
