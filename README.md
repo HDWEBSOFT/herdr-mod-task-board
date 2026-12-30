@@ -15,6 +15,9 @@ markdown, the system works with any agent that can edit text — Claude Code,
 pi, Devin, Codex, or a shell script — with zero plugins or services. The
 reasoning behind all of this is in [DESIGN.md](DESIGN.md).
 
+Use `.tasks.md` for the project board. `tasks-md.md` is the [format guide](tasks-md.md),
+not a second board. TaskBoard does not look for `.tasks-md.md`.
+
 ## What you get
 
 - **One board for everything.** Every project with a `.tasks.md`, on every

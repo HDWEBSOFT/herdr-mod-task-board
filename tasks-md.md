@@ -5,6 +5,8 @@ working folder). The file is gitignored working state — do not commit it, do n
 delete it. A Herdr TaskBoard renders this file; keep it well-formed so the board
 stays accurate. Update it as you work: starting, re-estimating, blocking and
 finishing tasks all edit this file. Updates are cheap and expected often.
+The guide at `~/.config/herdr-app/tasks-md.md` is not a project task file.
+Project task files are always named `.tasks.md`.
 
 ## Format
 
