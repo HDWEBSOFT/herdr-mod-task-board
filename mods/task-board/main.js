@@ -627,6 +627,9 @@ function bigPeek(owner, address, detail = null, full = false) {
     layout: {
       type: "column",
       background: "surface",
+      // Round with the overlay frame: the column's own background reaches the
+      // corners, and a square fill shows its sharp tip inside the frame's arc.
+      radius: 8,
       children: [
         { type: "block", size: { px: 34 }, content: { mod: "task-board", props: { peekBar: { terminal: address, detail, full } } } },
         // Symmetric inset by construction: terminal internals left-align whole
@@ -4574,6 +4577,10 @@ export default class TaskBoard extends View {
     }
 
     return div().size_full().bg(t.background).text_size(13).p(10)
+      // As the mod.open overlay the root's own background reaches the frame's
+      // rounded corners — round with it or the square tips show. As a tab the
+      // sheet wants the square fill, so this stays conditional.
+      .when(Boolean(props()?.overlay), (el) => el.rounded(8).overflow_hidden())
       .child(v_flex().size_full().min_h(0).gap(8)
         .child(v_flex().flex_none().rounded(10).bg(t.canvas).border(1).border_color(t.border).px(10).py(6).gap(5)
           .child(header).child(filterRow))
