@@ -160,9 +160,10 @@ function parseProjectMeta(text) {
 
 const SOURCE_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const SOURCE_PREFIX = "suggest-source-";
+const SOURCE_PROMPT_TEMPLATE = "This repo owns: [features, services, or folders]\nSuggest tasks when: [what work belongs here]\nSkip tasks when: [what belongs elsewhere or is out of scope]";
 const SOURCE_FIELDS = {
   source: ["Project URL", "Paste the tracker link", "HTTPS project or board link, without credentials, query parameters or a fragment."],
-  scope: ["Task selection prompt", "Include API and database changes.\nSkip UI-only tasks.", "Tell the AI which tasks to suggest for this repo and which to skip. A few lines are enough."],
+  scope: ["Task selection prompt", SOURCE_PROMPT_TEMPLATE, "Replace the bracketed text with your own criteria. Preview filters only by status and label."],
   statuses: ["Statuses", "e.g. Todo, Working on it", "Optional · Exact tracker status names, separated by commas. Leave blank for no status filter."],
   labels: ["Labels", "e.g. backend, bug", "Optional · Tracker label names, separated by commas. Leave blank for no label filter."],
   interval: ["Scan interval", "1h", "Leave blank for 1h. Use m, h or d, e.g. 30m, 2h or 1d."],
@@ -827,7 +828,19 @@ export default class TaskBoard extends View {
     const label = a?.pane_name || a?.title || k?.name || k?.template || k?.program?.name || terminal;
     const overlay = props()?.overlay;
     const detail = pb.detail;
-    const machine = detail && (detail.machine || "This computer");
+    const machLabel = detail?.machine ?? (terminal.includes("/") ? terminal.split("/")[0] : null) ?? "this computer";
+    const wsName = a?.space_name
+      ?? (homePane ? spaces().find((sp) => (sp.tabs ?? []).some((tb) => tb.id === homePane.tab))?.name ?? null : null);
+    const projName = detail?.project ?? null;
+    // Same drill-down order and icon language as the board's filter dropdowns:
+    // machine → workspace → project, one breadcrumb instead of loose text chips.
+    const crumbSeg = (icon, color, text) => h_flex().flex_none().max_w(120).gap(3).items_center().tooltip(text)
+      .child(svg(`mods/task-board/${icon}.svg`).size(11).flex_none().text_color(color))
+      .child(div().min_w(0).truncate().text_size(10.5).text_color(t.dim).child(text));
+    const crumbSegs = [crumbSeg("icon-machine", t.accent, machLabel)];
+    if (wsName) crumbSegs.push(crumbSeg("icon-workspace", "#6c71c4", wsName));
+    if (projName) crumbSegs.push(crumbSeg("icon-project", t.working, projName));
+    const crumbs = crumbSegs.flatMap((sgm, i) => i === 0 ? [sgm] : [div().flex_none().text_size(9).text_color(t.dim).child("›"), sgm]);
     const words = { working: "working", blocked: "needs you", done: "finished", idle: "idle" };
     const btn = (id, text, action, tip = null) => div().id(id).px(8).py(2).rounded(5).text_color(t.muted).cursor_pointer()
       .hover((s) => s.bg(t.hover).text_color(t.foreground))
@@ -840,12 +853,7 @@ export default class TaskBoard extends View {
       .when(Boolean(pic), (el) => el.child(pic))
       .child(div().min_w(0).truncate().font_semibold().text_color(t.foreground).child(label.replace(/^[^\p{L}\p{N}]+/u, "")))
       .when(Boolean(st), (el) => el.child(div().flex_none().text_color(t[st] ?? t.dim).child(words[st] ?? st)))
-      .when(Boolean(detail?.project), (el) => el.child(h_flex().flex_none().max_w(150).gap(4).items_center().tooltip(detail.project)
-        .child(svg("mods/task-board/icon-project.svg").size(12).flex_none().text_color(t.working))
-        .child(div().min_w(0).truncate().text_size(11).text_color(t.muted).child(detail.project))))
-      .when(Boolean(machine), (el) => el.child(h_flex().flex_none().max_w(130).gap(4).items_center().tooltip(machine)
-        .child(svg("mods/task-board/icon-machine.svg").size(12).flex_none().text_color(t.accent))
-        .child(div().min_w(0).truncate().text_size(11).text_color(t.muted).child(machine))))
+      .child(h_flex().flex_none().gap(4).items_center().children(crumbs))
       .when(Boolean(parent), (el) => el.child(div().truncate().text_color(t.dim).child(`from ${parent.name || parent.address}`)))
       .child(div().flex_1())
       .child(h_flex().flex_none().h(20).px(6).rounded_full().items_center()
@@ -3398,6 +3406,7 @@ export default class TaskBoard extends View {
         return reject("Enter the HTTPS project URL without login details, query parameters or a fragment.");
       }
       if (!values.scope) return reject("Enter a task selection prompt: describe which tasks this project should pick up or skip.");
+      if (!draft.id && values.scope === SOURCE_PROMPT_TEMPLATE) return reject("Edit the starter prompt to describe what belongs in this repo before saving.");
       if (values.scope.includes("\n")) {
         // Keep the prompt on one metadata line without reinterpreting legacy scope text.
         values.scope = JSON.stringify(values.scope);
@@ -3538,7 +3547,7 @@ export default class TaskBoard extends View {
         id: source?.id ?? null,
         key: source ? null : InputState.new({ placeholder: "e.g. orders-api" }),
         inputs: Object.fromEntries(Object.entries(SOURCE_FIELDS).map(([field, [, placeholder]]) => {
-          const value = source?.values[field] || (field === "interval" ? "1h" : "");
+          const value = source?.values[field] || (field === "interval" ? "1h" : field === "scope" && !source ? SOURCE_PROMPT_TEMPLATE : "");
           return [field, field === "scope" ? TextareaState.new({ value, placeholder, rows: 4 }) : InputState.new({ value, placeholder })];
         })),
         environmentFile: InputState.new({ placeholder: "e.g. /home/me/.secrets/tracker.env" }),
