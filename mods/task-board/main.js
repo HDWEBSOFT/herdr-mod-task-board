@@ -1514,6 +1514,24 @@ export default class TaskBoard extends View {
   }
 
 
+  // Which scanned project does this cwd belong to? Resolve through the
+  // scan's roots cache first: the cache maps the exact pane cwd to its git
+  // root as git itself reports it, so both sides of the comparison are
+  // canonical-by-construction. The plain string-containment fallback cannot
+  // say that — git canonicalizes symlinks (macOS /tmp -> /private/tmp being
+  // the everyday case) while panes report the path the user typed, so a
+  // project under any symlinked parent never matched at all.
+  projectForCwd(machine, cwd) {
+    if (!cwd) return null;
+    const projects = this.snap?.projects ?? [];
+    const cached = this.roots?.get(`${machine ?? null}|${cwd}`);
+    if (cached?.root) {
+      const hit = projects.find((x) => (x.machine ?? null) === (machine ?? null) && x.root === cached.root);
+      if (hit) return hit;
+    }
+    return projects.find((x) => (x.machine ?? null) === (machine ?? null) && cwdInRoot(cwd, x.root)) ?? null;
+  }
+
   // Live agents shown inside task columns. This is deliberately read-only:
   // the cards do not move tasks, mutate agent state, or open a detail modal;
   // clicking one only focuses the agent. Idle agents stay out of the MVP
@@ -1577,7 +1595,8 @@ export default class TaskBoard extends View {
       }
       if (fc.p) {
         if (!curProj || (curProj.machine ?? null) !== (machine ?? null)) continue;
-        if (!cwdInRoot(paneCwd.get(a.pane), curProj.root)) continue;
+        const hit = this.projectForCwd(machine, paneCwd.get(a.pane));
+        if (!hit || hit.root !== curProj.root) continue;
       }
       const n = names.get(a.address);
       const place = [a.space_name, a.tab_name].filter(Boolean).join(" · ");
@@ -1587,8 +1606,7 @@ export default class TaskBoard extends View {
         // Same context reach as the task cards: the project this agent's cwd
         // belongs to (when the scan knows one) is part of the needle's hay.
         const cwd = paneCwd.get(a.pane);
-        const projHit = cwd ? (this.snap?.projects ?? []).find((x) =>
-          (x.machine ?? null) === (machine ?? null) && cwdInRoot(cwd, x.root)) : null;
+        const projHit = cwd ? this.projectForCwd(machine, cwd) : null;
         const hay = [label, detail, a.title, a.address, machine, machine == null ? "this computer" : null, place, a.program?.name, a.program?.key, a.app, a.status, projHit?.name]
           .filter(Boolean).join("\n").toLowerCase();
         if (!hay.includes(q)) continue;
@@ -1629,8 +1647,7 @@ export default class TaskBoard extends View {
     // piece of context a bare label does not already carry.
     let project = null;
     if (item.cwd) {
-      const hit = (this.snap?.projects ?? []).find((x) =>
-        (x.machine ?? null) === (item.machine ?? null) && cwdInRoot(item.cwd, x.root));
+      const hit = this.projectForCwd(item.machine, item.cwd);
       project = hit?.name ?? item.cwd.split("/").filter(Boolean).pop() ?? null;
     }
     const tooltip = [
