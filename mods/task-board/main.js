@@ -535,6 +535,17 @@ function agentAppIcon(program, size, t) {
 
 // Linear interpolation between two #rrggbb colors, t in 0..1 — the idle-age
 // heatmap fades a fresh idle row's accent toward gray over its first week.
+// Recency reads as heat: solarized orange cooling toward plain gray across
+// the first week — past seven days a thing is fully gray, so scans read
+// staleness without reading a number. The hot end is an identity hue, not a
+// theme token (same tradeoff as the task-type colors): the working amber
+// sits too close to the cream light background to carry a readable gradient,
+// and orange stays distinct from both that amber and the blocked red.
+function recencyHeat(dim, ageMs) {
+  const heat = Math.min(1, Math.max(0, ageMs / 86400000 / 7));
+  return hexLerp("#cb4b16", dim ?? "#888888", heat);
+}
+
 function hexLerp(from, to, t) {
   const parse = (hex) => {
     const m = /^#([0-9a-f]{6})$/i.exec(hex ?? "");
@@ -751,16 +762,31 @@ export default class TaskBoard extends View {
       cx.timer.after(150, () => { this.ntTitle?.focus(); });
       return;
     }
+    if (props()?.overlay) {
+      // Opened as the modal board (mod.open): one board at a time — close
+      // every board tab, this overlay is the board now.
+      for (const x of panes().filter((x) => x.mod === "task-board")) run("tab.close", { id: x.tab });
+    } else {
+      closeOverlay("mod-task-board");
+    }
     this.installState = {}; // pkey -> "busy" | "done" | error message
     this.copiedAt = {};
     this.searchInput = InputState.new({ placeholder: "search tasks…" });
     this.searchInput.on("change", (_e, cx) => cx.notify());
     const poll = (cx) => {
       cx.spawn(async (cx) => {
+        const now = Date.now();
+        const hidden = this.lastPaint && now - this.lastPaint > 15000;
+        if (hidden && this.lastScan && now - this.lastScan < 60000) return;
+        this.lastScan = now;
         await this.reload();
         cx.notify();
       });
     };
+    // Never painted yet means never on screen (a restored background tab):
+    // zero, not null, so the poll guard reads such a copy as hidden.
+    this.lastPaint = 0;
+    this.lastScan = Date.now();
     cx.spawn(async (cx) => { await this.reload(); cx.notify(); });
     if (!checking()) {
       cx.timer.every(5000, poll);
@@ -1112,7 +1138,9 @@ export default class TaskBoard extends View {
     const done = parseTs(task.meta.done);
     if (colName === "Done" || colName === "Cancelled") {
       if (started && done) bits.push({ text: `took ${age(done - started)}`, color: t.dim });
-      if (done) bits.push({ text: `done ${age(now - done)} ago`, color: t.dim });
+      // The completion's age carries the same recency heat as idle rows: a
+      // task done an hour ago glows orange, last week's is plain gray.
+      if (done) bits.push({ text: `done ${age(now - done)} ago`, color: recencyHeat(t.dim, now - done) });
     } else {
       if (started) bits.push({ text: `started ${age(now - started)} ago`, color: t.dim });
       if (eta) {
@@ -1637,10 +1665,7 @@ export default class TaskBoard extends View {
     // working amber sits too close to the cream light background to carry a
     // readable gradient. Orange is the warm heat-read that stays distinct
     // from both the working amber and the blocked red.
-    const ageDays = since != null ? (now - since) / 86400000 : 0;
-    const heat = Math.min(1, Math.max(0, ageDays / 7));
-    const hot = "#cb4b16";
-    const color = hexLerp(hot, t.dim ?? "#888888", heat);
+    const color = recencyHeat(t.dim, since != null ? now - since : 0);
     const icon = agentAppIcon(a.program, 12, t);
     // Where this agent is parked: the project its cwd belongs to when the
     // scan knows one, the cwd's basename otherwise — the single most useful
@@ -4223,6 +4248,9 @@ export default class TaskBoard extends View {
   }
 
   render(cx) {
+    // Render only ever runs while this copy is on screen: the scan loop uses
+    // this stamp to slow down when the copy sits in a background tab.
+    this.lastPaint = Date.now();
     const t = theme();
     {
       const ag = agents(), tm = terminals(), pn = panes(), sp = spaces();
