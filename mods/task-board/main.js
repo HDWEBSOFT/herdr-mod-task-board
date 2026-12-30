@@ -3879,6 +3879,23 @@ export default class TaskBoard extends View {
       .child(div().flex_none().text_color(compactOn ? t.accent : t.dim).child(compactOn ? "☑" : "☐"))
       .child("Compact");
 
+    const curProj = fc.p ? projects.find((x) => projKey(x) === fc.p) : null;
+    const agentLens = showAgents ? this.agentLensItems(fc, curProj, q) : null;
+    const agentsToggle = h_flex().id("agents-lens-toggle").h(24).px(8).rounded(6).flex_none().items_center().gap(5).cursor_pointer()
+      .text_size(11).text_color(showAgents ? t.foreground : t.muted)
+      .border(1).border_color(showAgents ? t.accent : t.border)
+      .when(showAgents, (el) => el.bg(t.selected))
+      .hover((x) => x.bg(t.hover))
+      .tooltip("Show live agents at the top of the task columns — working in Doing, blocked in Blocked, done in Done, resting in Idle. Read-only cards: click focuses the agent.")
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        this.showAgents = !this.showAgents;
+        try { localStorage.setItem("taskboard.agents", this.showAgents ? "1" : "0"); } catch { }
+        cx.notify();
+      })
+      .child(div().flex_none().text_color(showAgents ? t.accent : t.dim).child(showAgents ? "☑" : "☐"))
+      .child(`Agents${showAgents && agentLens ? ` · ${agentLens.visible}` : ""}`);
+
     const showTitle = !layoutHasPaneHeader(layout());
     const header = h_flex().h(26).flex_none().items_center().gap(8)
       .when(showTitle, (el) => el.child(div().text_size(15).font_semibold().text_color(t.foreground).child("Tasks")))
@@ -3929,6 +3946,7 @@ export default class TaskBoard extends View {
           .content(panel);
       })())
       .child(compactToggle)
+      .child(agentsToggle)
       .child(div().flex_1())
       .child(h_flex().id("newtask-toggle").h(24).px(9).rounded(6).flex_none().items_center().cursor_pointer()
         .text_size(11).font_semibold().text_color(t.accent_foreground).bg(t.accent)
@@ -3961,8 +3979,6 @@ export default class TaskBoard extends View {
     const machines = [...new Set(projects.map(machKey))].sort();
     const spaceNames = new Map();
     for (const x of projects) if (!spaceNames.has(spaceKey(x))) spaceNames.set(spaceKey(x), x.spaceName || "(no workspace)");
-    const curProj = fc.p ? projects.find((x) => projKey(x) === fc.p) : null;
-
     const machineItems = [
       { key: null, label: "All machines", on: fc.m === null },
       ...machines.map((m) => ({ key: m, label: m || "this computer", hint: `${projects.filter((x) => machKey(x) === m).length}`, on: fc.m === m, add: () => this.openNewTask(null, { m }) })),
@@ -3994,21 +4010,6 @@ export default class TaskBoard extends View {
       })),
     ];
     const typeControl = this.filterDD(t, "typ", fc.t ? TYPE_LABEL[fc.t] : "Type", Boolean(fc.t), typeItems, (k) => pickCascade("t", k));
-    const agentLens = showAgents ? this.agentLensItems(fc, curProj, q) : null;
-    const agentsToggle = h_flex().id("agents-lens-toggle").h(24).px(8).rounded(6).flex_none().items_center().gap(5).cursor_pointer()
-      .text_size(11).text_color(showAgents ? t.foreground : t.muted)
-      .border(1).border_color(showAgents ? t.accent : t.border)
-      .when(showAgents, (el) => el.bg(t.selected))
-      .hover((x) => x.bg(t.hover))
-      .tooltip("Show live agents at the top of the task columns — working in Doing, blocked in Blocked, done in Done, resting in Idle. Read-only cards: click focuses the agent.")
-      .on_click((_e, cx) => {
-        cx.stop_propagation();
-        this.showAgents = !this.showAgents;
-        try { localStorage.setItem("taskboard.agents", this.showAgents ? "1" : "0"); } catch { }
-        cx.notify();
-      })
-      .child(div().flex_none().text_color(showAgents ? t.accent : t.dim).child(showAgents ? "☑" : "☐"))
-      .child(`Agents${showAgents && agentLens ? ` · ${agentLens.visible}` : ""}`);
 
     const filterRow = h_flex().min_h(26).flex_none().items_center().gap(6)
       .child(this.filterDD(t, "m", fc.m === null ? "All machines" : fc.m || "this computer", fc.m !== null, machineItems, (k) => pickCascade("m", k)))
@@ -4016,7 +4017,6 @@ export default class TaskBoard extends View {
       .child(this.filterDD(t, "p", curProj?.name ?? "All projects", Boolean(fc.p), projItems, (k) => pickCascade("p", k)))
       .child(priorityControl)
       .child(typeControl)
-      .child(agentsToggle)
       .when(fc.m !== null || Boolean(fc.s) || Boolean(fc.p) || fc.pri !== null || Boolean(fc.t), (el) => el.child(h_flex().id("filter-reset").h(24).px(8).rounded(6).flex_none().items_center().cursor_pointer()
         .text_size(11).text_color(t.dim)
         .hover((x) => x.bg(t.hover).text_color(t.foreground))
