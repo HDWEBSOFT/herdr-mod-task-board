@@ -572,7 +572,7 @@ function formatCombo(combo, platform) {
   const mac = platform === "macos";
   const sym = { cmd: "⌘", alt: "⌥", shift: "⇧", ctrl: "⌃", enter: "⏎", escape: "⎋" };
   const parts = combo.split("-");
-  if (mac) return parts.map((x) => sym[x] ?? x).join("");
+  if (mac) return parts.map((x) => sym[x] ?? (x.length === 1 ? x.toUpperCase() : x)).join("");
   return parts.map((x) => (x.length === 1 ? x : x[0].toUpperCase() + x.slice(1))).join("+");
 }
 
