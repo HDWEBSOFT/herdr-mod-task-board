@@ -1,6 +1,6 @@
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, Textarea, TextareaState, Input, InputState, Popover } from "gpui-base";
-import { agents, terminals, panes, spaces, run, theme, checking, window, readTextFile, writeTextFile, exec, appHome, home, hc, props, openOverlay, closeOverlay, layout } from "herdr";
+import { agents, terminals, panes, spaces, run, theme, checking, window, readTextFile, writeTextFile, exec, appHome, home, hc, props, openOverlay, closeOverlay, layout, shared, setShared } from "herdr";
 import { URL } from "url";
 import { createHash } from "crypto";
 
@@ -570,19 +570,28 @@ function openSingletonOverlay(owner, kind, spec) {
 // opened by the detail dialog must close that dialog too. The terminal reflows
 // to fill the frame, the overlay closes itself when the terminal ends, and the
 // bar's ✕/click-beside close only the peek. One at a time per owner.
-function bigPeek(owner, address, detail = null) {
-  openSingletonOverlay(owner, "BigPeek", {
+function bigPeek(owner, address, detail = null, full = false) {
+  // Singleton bookkeeping lives in shared(), not on the opening instance: the
+  // size toggle reopens the peek from the bar's own instance, so owner-keyed
+  // storage would go stale and a later chip click would spawn a second peek.
+  const existing = shared("taskboard.bigpeek");
+  if (existing) closeOverlay(existing);
+  // Narrow by default: a quick look reads a few lines of output and keeps the
+  // board in peripheral view; the bar's full toggle trades up to nearly the
+  // whole window when the content actually wants the room.
+  const id = openOverlay({
     kind: "dialog",
-    width: 0.92,
+    width: full ? 0.92 : 720,
     height: 0.92,
     layout: {
       type: "column",
       children: [
-        { type: "block", size: { px: 34 }, content: { mod: "task-board", props: { peekBar: { terminal: address, detail } } } },
+        { type: "block", size: { px: 34 }, content: { mod: "task-board", props: { peekBar: { terminal: address, detail, full } } } },
         { type: "block", content: { terminal: address } },
       ],
     },
   });
+  setShared("taskboard.bigpeek", id);
 }
 
 function b64(s) {
@@ -927,6 +936,11 @@ export default class TaskBoard extends View {
         .text_size(10.5).font_semibold().text_color(t.blocked)
         .tooltip("Esc goes to the agent and can interrupt it. Use × close instead.")
         .child("Esc unsafe"))
+      .child(btn("tb-peek-size", pb.full ? "⤡ narrow" : "⤢ full", (e, cx) => {
+        cx.stop_propagation();
+        closeOverlay(overlay);
+        bigPeek(this, terminal, detail, !pb.full);
+      }, pb.full ? "Back to the narrow reading width" : "Expand the quick look to nearly the whole window"))
       .when(homePane || Boolean(space), (el) => el.child(btn("tb-peek-go", "↗ open", (e, cx) => {
         cx.stop_propagation();
         this.goToShell(terminal, homePane?.pane, space, detail?.detailOverlay ? [detail.detailOverlay, overlay] : [overlay]);
@@ -3488,7 +3502,10 @@ export default class TaskBoard extends View {
     return v_flex().gap(5).flex_none()
       .child(h_flex().gap(8).items_center()
         .child(div().font_semibold().text_color(t.foreground).child("Auto fetch"))
-        .child(this.autoFetchButton(t, "How it works?", (cx) => { this.autoFetchHelp = true; cx.notify(); })))
+        .child(div().flex_none().text_size(10.5).text_color(t.muted).cursor_pointer()
+          .hover((el) => el.text_color(t.accent))
+          .on_click((e, cx) => { cx.stop_propagation(); this.autoFetchHelp = true; cx.notify(); })
+          .child("How it works?")))
       .child(div().text_size(11).text_color(t.muted).child("Install once per machine. No source is enabled until you approve it in Sources."))
       .children(machines.map((machine) => {
         const state = this.autoFetch.get(machine) ?? {};
@@ -3974,15 +3991,28 @@ export default class TaskBoard extends View {
         .child(h_flex().gap(8).items_center()
           .child(this.autoFetchButton(t, "Back to setup", (cx) => { this.autoFetchHelp = false; cx.notify(); }))
           .child(div().font_semibold().text_color(t.foreground).child("How Auto fetch works")))
-        .child(v_flex().flex_1().min_h(0).gap(8).overflow_y_scrollbar().mode("hover").children([
-          ["1. Install on the project machine", "Confirm Install once per machine. Herdr sets up a user timer with launchd on macOS or systemd --user on Linux. It does not open an agent or read any source."],
-          ["2. Approve each source", "In Sources, choose Enable auto fetch and confirm. Only that source is read, on its saved interval. Preview is a separate manual sample and does not enable a schedule."],
-          ["3. Check the latest result", "The first complete scan saves a baseline. Later scans report changes. Open Run history for the last 30 attempts. If a scan fails or is incomplete, the last good result stays."],
-          ["4. Review before adding work", "Open Suggestions to review matches. Add to Backlog → Confirm add creates one local task. Auto fetch does not create tasks, update status, post comments, or write to Monday."],
-          ["Pause or uninstall", "Pause revokes permission for one source and keeps its run history. Uninstall removes the machine timer and clears approvals. Existing tasks and connections stay in place."],
-        ].map(([title, body]) => v_flex().flex_none().gap(4).p(8).rounded(6).border(1).border_color(t.border).bg(t.canvas)
-          .child(div().text_size(12).font_semibold().text_color(t.foreground).child(title))
-          .child(div().text_size(11.5).text_color(t.muted).child(body))))));
+        .child(v_flex().flex_1().min_h(0).gap(10).overflow_y_scrollbar().mode("hover")
+          .child(v_flex().flex_none().gap(5).p(10).rounded(6).border(1).border_color(t.border).bg(t.canvas)
+            .child(div().text_size(11).font_semibold().text_color(t.muted).child("What happens on each scheduled check"))
+            .children([
+              ["User timer wakes the worker", "On the project machine, even when Herdr is closed."],
+              ["Is a source approved and due?", "No: stop without contacting Monday."],
+              ["Read Monday → apply status and label filters", "Read active items. No AI or writes to Monday."],
+              ["Save run result → update Suggestions", "On error or incomplete scan: record the failure and keep the last good result."],
+              ["Human confirms → local Backlog", "Optional. Adds one local task with a link to Monday."],
+            ].flatMap(([title, body], i) => [
+              ...(i ? [div().self_center().text_size(11).text_color(t.dim).child("↓")] : []),
+              v_flex().gap(2).px(8).py(6).rounded(5).bg(t.raised)
+                .child(div().text_size(11.5).font_semibold().text_color(t.foreground).child(title))
+                .child(div().text_size(11).text_color(t.muted).child(body)),
+            ])))
+          .children([
+            ["Install once, approve each source", "Install sets up launchd on macOS or systemd --user on Linux. It does not open an agent or read Monday. In Sources, confirm Enable auto fetch for each source you want to read on its saved interval."],
+            ["Baseline and history", "The first complete scan saves a baseline. Later scans compare against it. Run history shows the last 30 scheduled attempts. Preview only reads a sample and does not change the schedule or history."],
+            ["Review or stop", "Suggestions do not become tasks until you confirm Add to Backlog. Pause stops future reads and keeps history. Uninstall removes the timer and clears approvals and history, but keeps tasks and connections."],
+          ].map(([title, body]) => v_flex().flex_none().gap(4).p(8).rounded(6).border(1).border_color(t.border).bg(t.canvas)
+            .child(div().text_size(12).font_semibold().text_color(t.foreground).child(title))
+            .child(div().text_size(11.5).text_color(t.muted).child(body))))));
     const close = (e, cx) => { cx.stop_propagation(); closeOverlay(props().overlay); };
     return div().size_full().bg(t.background).p(16).rounded(10).border(1).border_color(t.border)
       .child(v_flex().size_full().min_h(0).gap(10)
