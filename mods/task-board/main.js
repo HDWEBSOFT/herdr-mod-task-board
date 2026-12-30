@@ -166,7 +166,7 @@ const SOURCE_FIELDS = {
   scope: ["Task selection prompt", SOURCE_PROMPT_TEMPLATE, "Replace the bracketed text with your own criteria. Preview filters only by status and label."],
   statuses: ["Statuses", "e.g. Todo, Working on it", "Optional · Exact tracker status names, separated by commas. Leave blank for no status filter."],
   labels: ["Labels", "e.g. backend, bug", "Optional · Tracker label names, separated by commas. Leave blank for no label filter."],
-  interval: ["Scan interval", "1h", "Leave blank for 1h. Use m, h or d, e.g. 30m, 2h or 1d."],
+  interval: ["Scan interval", "1h", "Only used after you enable Auto fetch. Default: 1h. Examples: 30m, 2h, 1d."],
 };
 const SOURCE_KEYS = [...Object.keys(SOURCE_FIELDS), "connection", "prompt-encoding"];
 const MONDAY_BOARD = /^https:\/\/([a-z0-9][a-z0-9-]*\.monday\.com)\/boards\/([1-9][0-9]{0,19})(?:\/views\/[1-9][0-9]{0,19})?\/?$/i;
@@ -180,6 +180,27 @@ const MONDAY_PREVIEW_ERRORS = new Map([
   ["api", "Monday did not return a usable response. Check the connection and try again."],
   ["platform", "Monday Preview needs Python 3 on a macOS or Linux project machine."],
 ]);
+
+const AUTO_FETCH_ERRORS = {
+  busy: "A fetch is already running. Try again when it finishes.",
+  unsupported: "Auto fetch needs macOS or Linux and Python 3.9 or later.",
+  scheduler: "The user scheduler is unavailable or did not accept the change.",
+  "scheduler-conflict": "A scheduler entry already exists and is not safe to replace.",
+  "not-installed": "Install and start the worker on this machine first.",
+  "approval-changed": "The source or connection changed. Review it before enabling again.",
+  "config-changed": "The source settings changed during the scan. It will retry.",
+  "invalid-source": "This source needs a supported Monday board, a connection and a valid interval.",
+  "private-file": "A worker or connection file is not private to this account.",
+  connection: "The saved connection could not be read on the project machine.",
+  token: "The environment file needs one literal MONDAY_API_TOKEN entry.",
+  auth: "Monday refused access. Check the token and board permissions.",
+  rate: "Monday rate-limited the request. Auto fetch will retry later.",
+  board: "Monday returned a different board than the one approved.",
+  "board-type": "Only classic Monday boards are supported.",
+  incomplete: "The full board could not be checked. The last good result was kept.",
+  "source-limit": "This worker already has 64 approved sources.",
+  api: "Could not read Monday. The last good result was kept.",
+};
 
 // Run on the project machine so credentials never cross the Herdr connection.
 const MONDAY_PREVIEW = String.raw`
@@ -288,6 +309,10 @@ function sourceIds(meta) {
     .map((key) => key.slice(SOURCE_PREFIX.length)).filter((id) => SOURCE_ID.test(id));
 }
 
+function autoFetchMachines(projects) {
+  return [...new Set(projects.filter((p) => sourceIds(p.meta ?? {}).length).map((p) => p.machine ?? null))];
+}
+
 function sourceSettings(meta) {
   return sourceIds(meta).map((id) => {
     const values = Object.fromEntries(SOURCE_KEYS.map((field) => [field, meta[`suggest-${field}-${id}`] ?? ""]));
@@ -371,6 +396,26 @@ function taskLinks(task) {
     for (const m of line.matchAll(/https?:\/\/[^\s<>"'\])]+/g)) push(m[0]);
   }
   return out;
+}
+
+function suggestionBacklog(text, url, name) {
+  const ref = url.toLowerCase();
+  const tasks = parseTasks(text).flatMap((col) => col.tasks);
+  if (tasks.some((task) => taskLinks(task).some((link) => link.replace(/[?#].*$/, "").replace(/\/$/, "").toLowerCase() === ref))) return null;
+  const title = name.replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, " ").replace(/\s+/g, " ").trim().slice(0, 220) || "Monday item";
+  const titles = new Set(tasks.map((task) => task.title));
+  let unique = title;
+  for (let n = 2; titles.has(unique); n++) unique = `${title} (${n})`;
+  const nl = text.includes("\r\n") ? "\r\n" : "\n";
+  const block = [`### ${unique}`, `- ref: ${url}`, "", ""].join(nl);
+  const backlog = /^##[\t ]+Backlog[\t ]*(?:\r?\n|$)/m.exec(text);
+  if (backlog) {
+    const at = backlog.index + backlog[0].length;
+    return text.slice(0, at) + (backlog[0].endsWith("\n") ? nl : nl + nl) + block + text.slice(at);
+  }
+  const at = text.search(/^##[\t ]+/m);
+  if (at !== -1) return text.slice(0, at) + `## Backlog${nl}${nl}` + block + text.slice(at);
+  return text + (text.endsWith(nl) ? nl : nl + nl) + `## Backlog${nl}${nl}` + block;
 }
 
 // Timestamped audit lines ("- 2026-12-25 12:09 — moved X → Y by user") are the
@@ -488,6 +533,19 @@ function agentAppIcon(program, size, t) {
     : image(program.icon).size(size).flex_none();
 }
 
+// Linear interpolation between two #rrggbb colors, t in 0..1 — the idle-age
+// heatmap fades a fresh idle row's accent toward gray over its first week.
+function hexLerp(from, to, t) {
+  const parse = (hex) => {
+    const m = /^#([0-9a-f]{6})$/i.exec(hex ?? "");
+    return m ? [parseInt(m[1].slice(0, 2), 16), parseInt(m[1].slice(2, 4), 16), parseInt(m[1].slice(4, 6), 16)] : null;
+  };
+  const a = parse(from), b = parse(to);
+  if (!a || !b) return t < 0.5 ? from : to;
+  const mix = a.map((v, i) => Math.round(v + (b[i] - v) * Math.max(0, Math.min(1, t))));
+  return "#" + mix.map((v) => v.toString(16).padStart(2, "0")).join("");
+}
+
 function cwdInRoot(cwd, root) {
   if (!cwd || !root) return false;
   const trim = (x) => x.replace(/[\\/]+$/, "");
@@ -553,8 +611,14 @@ export default class TaskBoard extends View {
     if (_props?.setup) {
       this.snap = { projects: _props.setup.projects ?? [], untracked: _props.setup.untracked ?? [] };
       this.installState = {};
+      this.autoFetch = new Map();
       this.copiedAt = {};
       this.handle = cx.focus_handle();
+      for (const machine of autoFetchMachines(this.snap.projects)) {
+        const state = {};
+        this.autoFetch.set(machine, state);
+        this.autoFetchCommand(machine, state, cx, "status");
+      }
       return;
     }
     if (_props?.history) {
@@ -849,7 +913,9 @@ export default class TaskBoard extends View {
       .child(text);
     const pic = agentAppIcon(k?.program, 14, t);
     return h_flex().size_full().px(12).gap(8).items_center().rounded_t(8).bg(t.surface).border_b(1).border_color(t.border).text_size(12)
-      .child(div().w(12).flex_none().text_color(t[st] ?? t.dim).child(st === "idle" ? "○" : st ? "●" : "·"))
+      .child(st === "working"
+        ? div().w(12).flex_none().text_color(t[st] ?? t.dim).frames(["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"], 80)
+        : div().w(12).flex_none().text_color(t[st] ?? t.dim).child(st === "idle" ? "○" : st ? "●" : "·"))
       .when(Boolean(pic), (el) => el.child(pic))
       .child(div().min_w(0).truncate().font_semibold().text_color(t.foreground).child(label.replace(/^[^\p{L}\p{N}]+/u, "")))
       .when(Boolean(st), (el) => el.child(div().flex_none().text_color(t[st] ?? t.dim).child(words[st] ?? st)))
@@ -936,7 +1002,8 @@ export default class TaskBoard extends View {
         .hover((s) => s.text_color(t.foreground))
         .tooltip(`Peek ${label} · ${a.status}`)
         .on_click((_e, cx) => { cx.stop_propagation(); bigPeek(this, a.address, nav); })
-        .child(div().flex_none().size(6).rounded_full().bg(t[a.status] ?? t.dim))
+        .child(div().flex_none().size(6).rounded_full().bg(t[a.status] ?? t.dim)
+          .when(a.status === "working", (el) => el.loop("opacity", { from: 1, to: 0.3, period: 1100 })))
         .child(div().truncate().child(label.replace(/^[^\p{L}\p{N}]+/u, "").slice(0, 60)));
     }
     // A plain terminal behind an `agent:` claim means the agent process
@@ -1242,7 +1309,7 @@ export default class TaskBoard extends View {
       .hover((x) => x.bg(t.hover))
       .when(Boolean(icon), (el) => el.child(svg(`mods/task-board/${icon}.svg`).size(13).flex_none().text_color(iconColor)))
       .child(div().flex_none().max_w(maxW).truncate().child(currentLabel))
-      .when(clearable, (el) => el.child(div().flex_none().size(14).rounded_full().items_center().justify_center()
+      .when(clearable, (el) => el.child(h_flex().flex_none().size(14).rounded_full().items_center().justify_center()
         .text_size(10).text_color(t.dim).cursor_pointer()
         .hover((x) => x.bg(t.selected).text_color(t.foreground))
         .tooltip("Clear this filter")
@@ -1440,7 +1507,7 @@ export default class TaskBoard extends View {
         if (!hay.includes(q)) continue;
       }
       if (!byCol.has(colName)) byCol.set(colName, []);
-      byCol.get(colName).push({ agent: a, label, detail, machine, place, helpers: helpersOf.get(a.address) ?? [] });
+      byCol.get(colName).push({ agent: a, label, detail, machine, place, cwd: paneCwd.get(a.pane) ?? null, helpers: helpersOf.get(a.address) ?? [] });
       visible++;
     }
     for (const items of byCol.values()) {
@@ -1455,15 +1522,36 @@ export default class TaskBoard extends View {
   // are parked. Still clickable: focus is the only action.
   agentLensRow(t, item, now) {
     const a = item.agent;
-    const color = t.idle ?? t.dim;
     const since = a.since ?? null;
+    // Idle-age heatmap: a fresh park glows in the activity hue and cools
+    // toward plain gray across its first week — past seven days a row is
+    // fully gray, so column scans read staleness without reading a number.
+    // The hot end is solarized orange — an identity hue, not a theme token
+    // (same tradeoff as the task-type colors). Neither idle nor working has
+    // the range for this: idle already is a gray in the app themes, and the
+    // working amber sits too close to the cream light background to carry a
+    // readable gradient. Orange is the warm heat-read that stays distinct
+    // from both the working amber and the blocked red.
+    const ageDays = since != null ? (now - since) / 86400000 : 0;
+    const heat = Math.min(1, Math.max(0, ageDays / 7));
+    const hot = "#cb4b16";
+    const color = hexLerp(hot, t.dim ?? "#888888", heat);
     const icon = agentAppIcon(a.program, 12, t);
+    // Where this agent is parked: the project its cwd belongs to when the
+    // scan knows one, the cwd's basename otherwise — the single most useful
+    // piece of context a bare label does not already carry.
+    let project = null;
+    if (item.cwd) {
+      const hit = (this.snap?.projects ?? []).find((x) =>
+        (x.machine ?? null) === (item.machine ?? null) && cwdInRoot(item.cwd, x.root));
+      project = hit?.name ?? item.cwd.split("/").filter(Boolean).pop() ?? null;
+    }
     const tooltip = [
       `${item.label} · idle`,
-      [item.place, item.machine, item.detail].filter(Boolean).join(" · "),
+      [item.place, project, item.machine, item.detail].filter(Boolean).join(" · "),
       "Resting agent — click to peek without leaving the board, → jumps there.",
     ].filter(Boolean).join("\n");
-    return h_flex().h(24).px(6).rounded(6).flex_none().items_center().gap(6).cursor_pointer()
+    return h_flex().h(24).px(6).rounded(6).flex_none().items_center().gap(5).cursor_pointer()
       .hover((x) => x.bg(t.hover))
       .tooltip(tooltip)
       .on_click((e, cx) => {
@@ -1474,8 +1562,13 @@ export default class TaskBoard extends View {
       .when(Boolean(icon), (el) => el.child(icon))
       .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(item.label))
       .when(Boolean(a.pinned), (el) => el.child(svg("mods/workspace-chrome/pin.svg").size(10).flex_none().text_color(t.accent)))
-      .when(Boolean(item.machine), (el) => el.child(div().flex_none().max_w(64).truncate().text_size(10).text_color(t.dim).child(item.machine)))
-      .when(since != null, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child(age(now - since))))
+      .when(Boolean(project), (el) => el.child(h_flex().flex_none().max_w(76).items_center().gap(3)
+        .child(svg("mods/task-board/icon-project.svg").size(9).flex_none().text_color(t.dim))
+        .child(div().min_w(0).truncate().text_size(10).text_color(t.dim).child(project))))
+      .when(Boolean(item.machine), (el) => el.child(h_flex().flex_none().max_w(64).items_center().gap(3)
+        .child(svg("mods/task-board/icon-machine.svg").size(9).flex_none().text_color(t.dim))
+        .child(div().min_w(0).truncate().text_size(10).text_color(t.dim).child(item.machine))))
+      .when(since != null, (el) => el.child(div().flex_none().text_size(10.5).text_color(color).child(age(now - since))))
       .child(div().flex_none().text_size(11).text_color(t.dim).px(3).rounded(4).cursor_pointer()
         .hover((x) => x.bg(t.selected).text_color(t.foreground))
         .tooltip("Jump to this agent")
@@ -1590,7 +1683,7 @@ export default class TaskBoard extends View {
     const color = t[COLORS[col.name]] ?? t.dim;
     const expandedAgents = this.expandedAgentCols?.has(col.name);
     // Idle rows are slim one-liners, so the column shows more before collapsing.
-    const agentCap = col.name === "Idle" ? 6 : AGENT_LENS_CAP;
+    const agentCap = col.name === "Idle" ? 20 : AGENT_LENS_CAP;
     const shownAgents = expandedAgents ? agentItems : agentItems.slice(0, agentCap);
     // Creation makes sense where new work enters: Backlog/Next/Doing.
     // Blocked is a state you move into, Done/Cancelled are endings.
@@ -3357,10 +3450,116 @@ export default class TaskBoard extends View {
     });
   }
 
+  autoFetchCommand(machine, state, cx, action = "status", params = []) {
+    if (checking() || state.pending) return;
+    state.pending = true;
+    state.error = state.confirm = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const code = await readTextFile(`${appHome()}/mods/task-board/auto-fetch.py`);
+        if (!code) throw new Error();
+        const args = action === "install" ? [code] : params;
+        const result = await exec("python3", ["-I", "-S", "-B", "-c", code, action, ...args], { on: machine, timeout: 40000 });
+        if (result.code !== 0) throw new Error();
+        const data = JSON.parse(result.stdout);
+        if (data.error) state.error = Object.hasOwn(AUTO_FETCH_ERRORS, data.error) ? AUTO_FETCH_ERRORS[data.error] : "Auto fetch could not complete the operation.";
+        else state.result = data;
+      } catch {
+        state.error = "Could not verify Auto fetch. Check the mod installation, machine connectivity and Python 3.9+.";
+      } finally {
+        state.pending = false;
+        cx.notify();
+      }
+    });
+  }
+
+  autoFetchButton(t, label, action, disabled = false) {
+    return h_flex().flex_none().h(23).px(7).rounded(5).items_center().border(1).border_color(t.border)
+      .text_color(disabled ? t.dim : t.foreground)
+      .when(!disabled, (el) => el.cursor_pointer().hover((x) => x.bg(t.hover))
+        .on_click((e, cx) => { cx.stop_propagation(); action(cx); }))
+      .child(label);
+  }
+
+  autoFetchMachineTable(t, projects) {
+    const machines = autoFetchMachines(projects);
+    if (!machines.length) return div();
+    return v_flex().gap(5).flex_none()
+      .child(h_flex().gap(8).items_center()
+        .child(div().font_semibold().text_color(t.foreground).child("Auto fetch"))
+        .child(this.autoFetchButton(t, "How it works?", (cx) => { this.autoFetchHelp = true; cx.notify(); })))
+      .child(div().text_size(11).text_color(t.muted).child("Install once per machine. No source is enabled until you approve it in Sources."))
+      .children(machines.map((machine) => {
+        const state = this.autoFetch.get(machine) ?? {};
+        const target = machine || "This computer";
+        const { result } = state;
+        const summary = state.pending ? "Checking…" : state.error ? "Not verified" : !result ? "Not checked" :
+          !result.installed ? "Not installed" : !result.active ? "Scheduler inactive" :
+          !result.heartbeat ? "Scheduled · waiting for first tick" :
+          `${Date.now() / 1000 - result.heartbeat > 300 ? "No recent heartbeat" : "Active"} · ${new Date(result.heartbeat * 1000).toLocaleString()}`;
+        const act = (op) => (cx) => {
+          this.autoFetch.set(machine, state);
+          this.autoFetchCommand(machine, state, cx, op);
+        };
+        const choose = (op) => (cx) => { this.autoFetch.set(machine, state); state.confirm = op; cx.notify(); };
+        return v_flex().gap(4).p(7).rounded(5).border(1).border_color(t.border).bg(t.canvas).text_size(11)
+          .child(h_flex().items_center().gap(6)
+            .child(div().flex_1().min_w(0).truncate().child(target))
+            .child(div().text_color(t.muted).child(summary))
+            .child(this.autoFetchButton(t, "Refresh", act("status"), state.pending))
+            .when(Boolean(result) && !state.confirm && !state.error, (el) => el
+              .when(!result.active, (row) => row.child(this.autoFetchButton(t, "Install", choose("install"), state.pending)))
+              .when(result.installed, (row) => row.child(this.autoFetchButton(t, "Uninstall", choose("remove"), state.pending)))))
+          .when(Boolean(state.confirm), (el) => el.child(h_flex().items_center().gap(6).flex_wrap()
+            .child(div().text_color(t.muted).child(state.confirm === "install"
+              ? `Install a user-level timer on ${target}? No source will be enabled.`
+              : `Remove the worker and revoke all source approvals on ${target}? Tasks and connections stay unchanged.`))
+            .child(this.autoFetchButton(t, "Confirm", act(state.confirm)))
+            .child(this.autoFetchButton(t, "Cancel", (cx) => { state.confirm = null; cx.notify(); }))))
+          .when(Boolean(state.error), (el) => el.child(div().text_color(t.blocked).child(state.error)));
+      }));
+  }
+
+  autoFetchSourceRow(t, s, source) {
+    const state = s.autoFetch;
+    const entry = state.result?.sources?.[source.id];
+    const time = (value) => value ? new Date(value * 1000).toLocaleString() : "—";
+    const action = (op) => (cx) => {
+      if (op === "disable") return this.autoFetchCommand(s.machine, state, cx, op, [s.path, source.id]);
+      if (state.confirm !== source.id || !actionable || !state.result?.active) return;
+      const connections = s.machine ? "" : `${appHome()}/taskboard/connections`;
+      this.autoFetchCommand(s.machine, state, cx, op, [s.path, source.id, source.values.source, source.values.connection, connections]);
+    };
+    const needsApproval = entry?.error === "approval-changed";
+    const paused = entry?.paused;
+    const actionable = !s.busy && !state.pending && !state.error;
+    return v_flex().gap(3).text_size(11).text_color(t.muted)
+      .child(h_flex().gap(6).items_center().flex_wrap()
+        .child(entry ? (paused ? "Auto fetch paused" : needsApproval ? "Needs approval" : state.result.active ? "Auto fetch on" : "Approved · scheduler inactive") : state.result ? "Auto fetch off" : "Auto fetch not checked")
+        .when(Boolean(state.result?.active) && (!entry || paused || needsApproval) && state.confirm !== source.id &&
+          MONDAY_BOARD.test(source.values.source) && /^env-[a-f0-9]{64}$/.test(source.values.connection),
+          (el) => el.child(this.autoFetchButton(t, "Enable auto fetch", (cx) => { state.confirm = source.id; cx.notify(); }, !actionable)))
+        .when(Boolean(entry) && !paused, (el) => el.child(this.autoFetchButton(t, "Pause", action("disable"), state.pending || s.busy))))
+      .when(state.confirm === source.id, (el) => el.child(h_flex().gap(6).items_center().flex_wrap()
+        .child(`Allow recurring reads of ${source.id} on ${s.machine || "this computer"}? No tasks, statuses or comments will be changed.`)
+        .child(this.autoFetchButton(t, "Confirm enable", action("enable"), !actionable))
+        .child(this.autoFetchButton(t, "Cancel", (cx) => { state.confirm = null; cx.notify(); }))))
+      .when(Boolean(entry), (el) => el
+        .child(`Last attempt: ${time(entry.attempt ?? entry.history?.[0]?.at)} · Last success: ${time(entry.success ?? entry.history?.find((run) => run.outcome === "success" || run.outcome === "baseline")?.at)} · Next: ${state.result.active ? time(entry.next) : "—"}`)
+        .when(Boolean(entry.error), (row) => row.child(div().text_color(t.blocked)
+          .child(Object.hasOwn(AUTO_FETCH_ERRORS, entry.error) ? AUTO_FETCH_ERRORS[entry.error] : "Auto fetch failed.")))
+        .when(Boolean(entry.success) && !entry.error, (row) => row.child(entry.new == null
+          ? `Baseline saved · ${entry.scanned} active items checked`
+          : entry.new || entry.changed || entry.removed ? `${entry.new} new · ${entry.changed} changed · ${entry.removed} no longer match`
+          : "No matching changes")));
+  }
+
   loadSourceSetup(s, cx) {
     s.busy = true;
     s.error = s.notice = null;
-    s.draft = s.removing = s.preview = null;
+    s.draft = s.removing = s.preview = s.runHistory = s.suggestions = s.approval = null;
+    if (s.autoFetch) s.autoFetch.confirm = null;
     cx.notify();
     cx.spawn(async (cx) => {
       try {
@@ -3460,8 +3659,9 @@ export default class TaskBoard extends View {
         }
         s.header = next;
         s.project.meta = parseProjectMeta(next);
+        if (s.autoFetch) s.autoFetch.confirm = null;
         s.draft = s.removing = null;
-        s.notice = removeId ? "Source removed." : "Source saved. No job was scheduled.";
+        s.notice = removeId ? "Source removed." : "Source saved. Saving does not enable Auto fetch.";
       } catch (e) {
         s.error = e.message;
       } finally {
@@ -3534,6 +3734,42 @@ export default class TaskBoard extends View {
     });
   }
 
+  addSuggestion(s, source, item, cx) {
+    const board = MONDAY_BOARD.exec(source.values.source);
+    if (checking() || s.busy || s.approval !== item || !board || !/^[1-9][0-9]{0,19}$/.test(item.id)) return;
+    const url = `https://${board[1].toLowerCase()}/boards/${board[2]}/pulses/${item.id}`;
+    s.approval = s.error = s.notice = null;
+    s.busy = true;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const text = await readTextFile(s.path, { on: s.machine });
+        if (!text || sourceHeader(text) !== s.header) throw new Error();
+        const next = suggestionBacklog(text, url, item.name);
+        if (next !== null) {
+          if (!s.machine) await writeTextFile(s.path, next, text);
+          else {
+            // Compare the full snapshot so a new link in another column also blocks a duplicate.
+            if (text.length > 20000 || next.length > 20000) {
+              s.error = "This task file is too large for a safe remote edit. Add this item from the project machine.";
+              return;
+            }
+            const r = await hc(["file", "edit", "--on", s.machine, `--old=${text}`, `--new=${next}`, s.path]);
+            if (r.code !== 0) throw new Error();
+          }
+          s.header = sourceHeader(next);
+        }
+        (s.linkedSuggestions ??= new Set()).add(url);
+        s.notice = next === null ? "Already linked to a local task." : "Added to local Backlog. Monday was not changed.";
+      } catch {
+        s.error = "Could not safely update .tasks.md. Reload the source before trying again.";
+      } finally {
+        s.busy = false;
+        cx.notify();
+      }
+    });
+  }
+
   sourceSetupView(t, s) {
     const button = (label, action, primary = false) => h_flex().flex_none().h(25).px(8).rounded(6).items_center()
       .text_size(11).border(1).border_color(primary && !s.busy ? t.accent : t.border)
@@ -3586,9 +3822,61 @@ export default class TaskBoard extends View {
         .px(8).rounded(6).border(1).border_color(t.input).bg(t.canvas).text_color(t.foreground));
     const draft = s.draft;
     const preview = s.preview;
+    const history = s.runHistory;
+    const suggestions = s.suggestions;
     const sources = s.header == null ? [] : sourceSettings(s.project.meta);
     const content = v_flex().flex_1().min_h(0).gap(8).px(2).overflow_y_scrollbar().mode("hover");
-    if (preview) {
+    const addSuggestion = (source, item, linked = false) => {
+      const board = MONDAY_BOARD.exec(source.values.source);
+      if (!board || !/^[1-9][0-9]{0,19}$/.test(item.id)) return div();
+      const url = `https://${board[1].toLowerCase()}/boards/${board[2]}/pulses/${item.id}`;
+      return h_flex().gap(6).items_center().flex_wrap()
+        .when(linked || s.linkedSuggestions?.has(url), (el) => el.child(div().text_color(t.muted).child("Already linked")))
+        .when(!linked && !s.linkedSuggestions?.has(url), (el) => el.child(s.approval === item
+          ? h_flex().gap(6).items_center().flex_wrap()
+            .child(div().text_size(11).text_color(t.muted).child("Create one local task? Monday will not change."))
+            .child(button("Confirm add", (cx) => this.addSuggestion(s, source, item, cx), true))
+            .child(button("Cancel", (cx) => { s.approval = null; cx.notify(); }))
+          : button("Add to Backlog", (cx) => { s.approval = item; cx.notify(); })));
+    };
+    if (suggestions) {
+      const state = s.autoFetch;
+      const entry = state.result?.sources?.[suggestions.id];
+      const current = entry?.url === suggestions.values.source && entry?.ref === suggestions.values.connection && entry?.error !== "approval-changed";
+      content.child(h_flex().gap(8).items_center()
+        .child(div().flex_1().text_size(13).font_semibold().text_color(t.foreground).child(`Suggestions — ${suggestions.id}`))
+        .child(this.autoFetchButton(t, "Refresh", (cx) => this.autoFetchCommand(s.machine, state, cx, "status", [s.path]), state.pending)))
+        .child(div().text_size(11).text_color(t.muted).child("Candidates match the saved status and label filters. No task is added without your confirmation."));
+      if (state.pending) content.child(div().text_color(t.muted).child("Loading suggestions…"));
+      if (state.error) content.child(div().text_color(t.blocked).child(state.error));
+      if (state.result && !state.pending && !state.error && (!current || !entry.suggestions?.length))
+        content.child(div().text_color(t.muted).child("No saved suggestions for this source yet. Use Preview to review a sample."));
+      content.children((current ? entry.suggestions ?? [] : []).map((item) => v_flex().gap(4).flex_none().p(7)
+        .rounded(5).border(1).border_color(t.border).bg(t.canvas)
+        .child(div().text_size(12).text_color(t.foreground).child(item.name || `Monday item ${item.id}`))
+        .child(addSuggestion(suggestions, item))));
+    } else if (history) {
+      const state = s.autoFetch;
+      const runs = state.result?.sources?.[history]?.history ?? [];
+      content.child(h_flex().gap(8).items_center()
+        .child(div().flex_1().text_size(13).font_semibold().text_color(t.foreground).child(`Run history — ${history}`))
+        .child(this.autoFetchButton(t, "Refresh", (cx) => this.autoFetchCommand(s.machine, state, cx, "status", [s.path]), state.pending)))
+        .child(div().text_size(11).text_color(t.muted).child("Last 30 Auto fetch attempts on this machine. Manual Preview is not recorded here."));
+      if (state.pending) content.child(div().text_color(t.muted).child("Loading run history…"));
+      if (state.error) content.child(div().text_color(t.blocked).child(state.error));
+      if (state.result && !state.pending && !state.error && !runs.length) content.child(div().text_color(t.muted).child("No Auto fetch runs recorded yet."));
+      content.children(runs.map((entry) => {
+        const label = entry.outcome === "baseline" ? "Baseline saved" : entry.outcome === "success" ? "Completed" :
+          entry.outcome === "incomplete" ? "Incomplete" : "Failed";
+        return v_flex().gap(3).flex_none().p(7).rounded(5).border(1).border_color(t.border).bg(t.canvas).text_size(11)
+          .child(div().font_semibold().text_color(entry.error ? t.blocked : t.foreground)
+            .child(`${new Date(entry.at * 1000).toLocaleString()} · Automatic · ${label}`))
+          .when(entry.scanned != null, (el) => el.child(div().text_color(t.muted).child(entry.outcome === "baseline"
+            ? `${entry.scanned} active items checked` : `${entry.scanned} checked · ${entry.new} new · ${entry.changed} changed · ${entry.removed} no longer match`)))
+          .when(Boolean(entry.error), (el) => el.child(div().text_color(t.muted)
+            .child(Object.hasOwn(AUTO_FETCH_ERRORS, entry.error) ? AUTO_FETCH_ERRORS[entry.error] : "Auto fetch failed.")));
+      }));
+    } else if (preview) {
       const muted = (value) => div().flex_none().text_size(11).text_color(t.muted).child(value);
       content.child(div().flex_none().text_size(13).font_semibold().text_color(t.foreground).child(`Preview — ${preview.source.id}`));
       if (s.busy) content.child(muted("Reading a sample from Monday…"));
@@ -3604,7 +3892,8 @@ export default class TaskBoard extends View {
             .child(div().flex_1().min_w(0).truncate().text_size(12).font_semibold().text_color(t.foreground).child(item.name || `Item ${item.id}`))
             .child(button("Open in Monday", (cx) => cx.open_url(item.url))))
           .when(Boolean(item.statuses.length || item.labels.length), (el) => el.child(muted([...item.statuses, ...item.labels].join(" · ").slice(0, 240))))
-          .child(muted(item.linked ? `Already linked: ${item.linked.slice(0, 160)}` : "No matching local link"))));
+          .child(muted(item.linked ? `Already linked: ${item.linked.slice(0, 160)}` : "No matching local link"))
+          .child(addSuggestion(preview.source, item, Boolean(item.linked)))));
       }
     } else if (draft) {
       content.child(draft.id
@@ -3618,25 +3907,39 @@ export default class TaskBoard extends View {
       }
     } else if (s.header != null) {
       if (!sources.length) content.child(div().text_size(11).text_color(t.muted).child("No sources configured for this project."));
+      if (sources.length) content.child(h_flex().gap(6).items_center()
+        .child(this.autoFetchButton(t, "Refresh auto fetch", (cx) => this.autoFetchCommand(s.machine, s.autoFetch, cx, "status", [s.path]), s.autoFetch.pending))
+        .when(Boolean(s.autoFetch.error), (el) => el.child(div().text_size(11).text_color(t.blocked).child(s.autoFetch.error))));
       content.children(sources.slice(0, s.limit).map((source) => v_flex().flex_none().gap(4).p(8).rounded(6).bg(t.canvas).border(1).border_color(t.border)
         .child(h_flex().gap(6).items_center()
           .child(div().flex_1().min_w(0).truncate().font_semibold().text_size(12).text_color(t.foreground).child(source.id))
           .when(Boolean(source.values.connection), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child("Env file set")))
           .child(div().flex_none().text_size(11).text_color(t.dim).child(source.values.interval || "1h"))
           .when(MONDAY_BOARD.test(source.values.source), (el) => el.child(button("Preview", (cx) => this.previewSource(s, source, cx))))
+          .when(MONDAY_BOARD.test(source.values.source), (row) => row.child(button("Suggestions", (cx) => {
+            s.suggestions = source;
+            this.autoFetchCommand(s.machine, s.autoFetch, cx, "status", [s.path]);
+            cx.notify();
+          })))
+          .child(button("Run history", (cx) => {
+            s.runHistory = source.id;
+            this.autoFetchCommand(s.machine, s.autoFetch, cx, "status", [s.path]);
+            cx.notify();
+          }))
           .child(button("Edit", (cx) => edit(source, cx)))
           .child(button(s.removing === source.id ? "Confirm removal" : "Remove", (cx) => {
             if (s.removing === source.id) this.saveSourceSetup(s, cx, source.id);
             else { s.removing = source.id; cx.notify(); }
           })))
         .child(div().text_size(11).text_color(t.muted).child(source.values.source))
+        .child(this.autoFetchSourceRow(t, s, source))
         .when(Boolean(source.values.scope), (el) => el.child(div().truncate().text_size(11).text_color(t.dim).child(source.values.scope.replace(/\s+/g, " "))))));
       if (sources.length > s.limit) content.child(button("Show more", (cx) => { s.limit += 15; cx.notify(); }));
     }
     return div().size_full().bg(t.background).p(16).rounded(10).border(1).border_color(t.border).track_focus(this.handle)
       .child(v_flex().size_full().min_h(0).gap(10)
         .child(h_flex().flex_none().gap(8).items_center()
-          .child(preview ? button("Back to sources", (cx) => { s.preview = null; cx.notify(); })
+          .child(preview || history || suggestions ? button("Back to sources", (cx) => { s.preview = s.runHistory = s.suggestions = s.approval = null; cx.notify(); })
             : button("Back to setup", (cx) => { this.sourceSetup = null; cx.notify(); }))
           .child(h_flex().flex_1().min_w(0).gap(6).items_center()
             .child(svg("mods/task-board/icon-project.svg").size(14).flex_none().text_color(t.working))
@@ -3651,7 +3954,7 @@ export default class TaskBoard extends View {
           .child(div().text_size(11).text_color(t.muted).child(s.path))
           .child(div().text_size(10.5).text_color(t.dim).child(preview
             ? "Preview only reads Monday; it does not run AI, add tasks or schedule jobs."
-            : "Saving only stores settings. Preview is manual and does not schedule jobs.")))
+            : "Saving does not enable Auto fetch. Preview is manual and does not schedule jobs.")))
         .child(content)
         .when(Boolean(s.error || s.notice || s.busy), (el) => el.child(div().flex_none().text_size(11)
           .text_color(s.error ? t.blocked : t.muted).child(s.error || s.notice || "Working…")))
@@ -3666,6 +3969,20 @@ export default class TaskBoard extends View {
 
   setupView(t) {
     if (this.sourceSetup) return this.sourceSetupView(t, this.sourceSetup);
+    if (this.autoFetchHelp) return div().size_full().bg(t.background).p(16).rounded(10).border(1).border_color(t.border)
+      .child(v_flex().size_full().gap(12)
+        .child(h_flex().gap(8).items_center()
+          .child(this.autoFetchButton(t, "Back to setup", (cx) => { this.autoFetchHelp = false; cx.notify(); }))
+          .child(div().font_semibold().text_color(t.foreground).child("How Auto fetch works")))
+        .child(v_flex().flex_1().min_h(0).gap(8).overflow_y_scrollbar().mode("hover").children([
+          ["1. Install on the project machine", "Confirm Install once per machine. Herdr sets up a user timer with launchd on macOS or systemd --user on Linux. It does not open an agent or read any source."],
+          ["2. Approve each source", "In Sources, choose Enable auto fetch and confirm. Only that source is read, on its saved interval. Preview is a separate manual sample and does not enable a schedule."],
+          ["3. Check the latest result", "The first complete scan saves a baseline. Later scans report changes. Open Run history for the last 30 attempts. If a scan fails or is incomplete, the last good result stays."],
+          ["4. Review before adding work", "Open Suggestions to review matches. Add to Backlog → Confirm add creates one local task. Auto fetch does not create tasks, update status, post comments, or write to Monday."],
+          ["Pause or uninstall", "Pause revokes permission for one source and keeps its run history. Uninstall removes the machine timer and clears approvals. Existing tasks and connections stay in place."],
+        ].map(([title, body]) => v_flex().flex_none().gap(4).p(8).rounded(6).border(1).border_color(t.border).bg(t.canvas)
+          .child(div().text_size(12).font_semibold().text_color(t.foreground).child(title))
+          .child(div().text_size(11.5).text_color(t.muted).child(body))))));
     const close = (e, cx) => { cx.stop_propagation(); closeOverlay(props().overlay); };
     return div().size_full().bg(t.background).p(16).rounded(10).border(1).border_color(t.border)
       .child(v_flex().size_full().min_h(0).gap(10)
@@ -3691,6 +4008,7 @@ export default class TaskBoard extends View {
         .child(div().font_semibold().text_color(t.foreground).child("Tracked projects"))
         .child(projects.length ? this.setupProjectTable(t, projects, true)
           : div().text_size(11.5).text_color(t.dim).child("No tracked projects.")))
+      .child(this.autoFetchMachineTable(t, projects))
       .child(v_flex().gap(4).flex_none()
         .child(div().font_semibold().text_color(t.foreground).child("One-click per project"))
         .child(div().text_size(11.5).text_color(t.dim).child(untracked.length
@@ -3742,7 +4060,7 @@ export default class TaskBoard extends View {
         .tooltip(`${sourceCount ? `${sourceCount} configured` : "No sources configured"} · ${info.root}/.tasks.md`)
         .on_click((e, cx) => {
           cx.stop_propagation();
-          this.sourceSetup = { project: info, machine: info.machine ?? null, path: `${info.root}/.tasks.md`, header: null, limit: 15 };
+          this.sourceSetup = { project: info, machine: info.machine ?? null, path: `${info.root}/.tasks.md`, header: null, limit: 15, autoFetch: {} };
           this.loadSourceSetup(this.sourceSetup, cx);
         })
         .child(sourceCount ? `${sourceCount} source${sourceCount === 1 ? "" : "s"}` : "Set up");
@@ -4033,14 +4351,15 @@ export default class TaskBoard extends View {
         .on_click((_e, cx) => { cx.stop_propagation(); resetFilters(); cx.notify(); })
         .child("× reset")))
       .child(div().flex_1())
-      .child(this.searchInput
-        ? Input.new(this.searchInput).flex_none().w(170).h(24).rounded(6).border(1).border_color(t.border).bg(t.canvas).px(8).text_color(t.foreground)
-        : div())
-      .when(Boolean(q), (el) => el.child(h_flex().id("search-clear").h(24).px(6).rounded(6).flex_none().items_center().cursor_pointer()
-        .text_size(11).text_color(t.dim).hover((x) => x.bg(t.hover))
-        .tooltip("Clear search")
-        .on_click((_e, cx) => { this.searchInput?.set_value(""); cx.notify(); })
-        .child("×")));
+      .child(div().flex_none().relative().w(170).h(24)
+        .child(this.searchInput
+          ? Input.new(this.searchInput).w(170).h(24).rounded(6).border(1).border_color(t.border).bg(t.canvas).pl(8).pr(24).text_color(t.foreground)
+          : div())
+        .when(Boolean(q), (el) => el.child(h_flex().id("search-clear").absolute().top(3).right(5).size(18).rounded_full().flex_none().items_center().justify_center().cursor_pointer()
+          .text_size(11).text_color(t.dim).hover((x) => x.bg(t.hover).text_color(t.foreground))
+          .tooltip("Clear search")
+          .on_click((_e, cx) => { this.searchInput?.set_value(""); cx.notify(); })
+          .child("×"))));
 
     let body;
     if (snap.phase === "loading") body = this.notice(t, "Loading…", "");
