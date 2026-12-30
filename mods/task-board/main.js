@@ -581,13 +581,17 @@ function bigPeek(owner, address, detail = null, full = false) {
   // whole window when the content actually wants the room.
   const id = openOverlay({
     kind: "dialog",
-    width: full ? 0.92 : 720,
+    width: full ? 0.92 : 800,
     height: 0.92,
     layout: {
       type: "column",
+      background: "surface",
       children: [
         { type: "block", size: { px: 34 }, content: { mod: "task-board", props: { peekBar: { terminal: address, detail, full } } } },
-        { type: "block", content: { terminal: address } },
+        // Symmetric inset by construction: terminal internals left-align whole
+        // cells and overlay the scrollbar on the right edge, so an unpadded
+        // terminal always reads lopsided against the bar's padding.
+        { type: "block", padding: [10, 6], content: { terminal: address } },
       ],
     },
   });
