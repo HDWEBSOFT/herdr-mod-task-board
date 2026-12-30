@@ -780,14 +780,15 @@ export default class TaskBoard extends View {
         if (hidden && this.lastScan && now - this.lastScan < 60000) return;
         this.lastScan = now;
         await this.reload();
-        cx.notify();
+        const fp = this.fingerprint();
+        if (fp !== this.lastFp) { this.lastFp = fp; cx.notify(); }
       });
     };
     // Never painted yet means never on screen (a restored background tab):
     // zero, not null, so the poll guard reads such a copy as hidden.
     this.lastPaint = 0;
     this.lastScan = Date.now();
-    cx.spawn(async (cx) => { await this.reload(); cx.notify(); });
+    cx.spawn(async (cx) => { await this.reload(); this.lastFp = this.fingerprint(); cx.notify(); });
     if (!checking()) {
       cx.timer.every(5000, poll);
       cx.timer.every(30000, (cx) => { if (window()?.visible) cx.notify(); });
@@ -809,6 +810,20 @@ export default class TaskBoard extends View {
       }
     }
     return [...out.values()];
+  }
+
+  // What a repaint actually depends on: the scan snapshot plus the parts of
+  // the live fleet cards read. Projections leave out volatile noise (terminal
+  // titles churn with every shell command; the leading status glyph in agent
+  // titles animates) — otherwise the fingerprint would never settle and the
+  // skip would silently never happen.
+  fingerprint() {
+    const strip = (t) => (t ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "");
+    const ag = (agents() ?? []).map((a) => [a.address, a.machine ?? "", a.status ?? "", a.program?.key ?? "", a.cwd ?? "", strip(a.title), a.since ?? 0]);
+    const tm = (terminals() ?? []).map((t) => [t.address, t.state ?? ""]);
+    const pn = (panes() ?? []).map((x) => [x.pane, x.cwd ?? "", x.mod ?? "", x.tab ?? ""]);
+    const sp = (spaces() ?? []).map((x) => [x.id, x.machine ?? "", x.name ?? ""]);
+    return JSON.stringify([this.snap, ag, tm, pn, sp]);
   }
 
   async reload() {
