@@ -1170,7 +1170,7 @@ export default class TaskBoard extends View {
           return div().relative().flex_1().min_w(0).font_medium().text_color(t.foreground)
             .when(Boolean(tooltip), (el) => el.tooltip(wrapTip(tooltip)))
             .child(tt ? `\u3000\u2060\u3000\u2060${text}` : text)
-            .when(Boolean(tt), (el) => el.min_h(18).child(typeTitleBadge(t, tt).absolute().top_0().left_0()));
+            .when(Boolean(tt), (el) => el.min_h(18).child(typeTitleBadge(t, tt).absolute().top(2).left_0()));
         })())
         .child(this.cardCopy(t, task, machine, badge)))
       .when(Boolean(timing), (el) => el.child(timing))
