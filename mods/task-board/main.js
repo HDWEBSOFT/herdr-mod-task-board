@@ -1224,8 +1224,9 @@ export default class TaskBoard extends View {
     const open = this.openDD === kind;
     const bareKind = kind.replace(/^nt/, "");
     const selected = items.find((it) => it.on);
-    const icon = selected?.icon ?? { m: "icon-machine", s: "icon-workspace", p: "icon-project" }[bareKind];
-    const iconColor = selected?.iconColor ?? { m: t.accent, s: "#6c71c4", p: t.working }[bareKind] ?? t.dim;
+    const icon = selected?.icon ?? { m: "icon-machine", s: "icon-workspace", p: "icon-project", pri: "icon-priority", typ: "icon-type" }[bareKind];
+    const iconColor = selected?.iconColor ?? { m: t.accent, s: "#6c71c4", p: t.working, pri: t.dim, typ: t.dim }[bareKind] ?? t.dim;
+    const clearable = active && !kind.startsWith("nt");
     const trigger = h_flex().h(24).px(9).rounded(6).flex_none().items_center().gap(5).cursor_pointer()
       .text_size(11).text_color(active ? t.foreground : t.muted)
       .border(1).border_color(open ? t.accent : t.border)
@@ -1233,6 +1234,13 @@ export default class TaskBoard extends View {
       .hover((x) => x.bg(t.hover))
       .when(Boolean(icon), (el) => el.child(svg(`mods/task-board/${icon}.svg`).size(13).flex_none().text_color(iconColor)))
       .child(div().flex_none().max_w(maxW).truncate().child(currentLabel))
+      .when(clearable, (el) => el.child(div().flex_none().size(14).rounded_full().items_center().justify_center()
+        .text_size(10).text_color(t.dim).cursor_pointer()
+        .hover((x) => x.bg(t.selected).text_color(t.foreground))
+        .tooltip("Clear this filter")
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click((e, cx) => { cx.stop_propagation(); pick(null, cx); this.openDD = null; cx.notify(); })
+        .child("×")))
       .child(div().flex_none().text_size(8).text_color(t.dim).child("▾"));
     const panel = v_flex().w(230).max_h(300).overflow_y_scroll().p(4).gap(1)
       .bg(t.raised).border(1).border_color(t.border).rounded(8)
@@ -3974,6 +3982,7 @@ export default class TaskBoard extends View {
       ...PRIORITY_LEVELS.map((id) => ({
         key: id, label: PRIORITY_LABEL[id], on: fc.pri === id,
         dot: t[PRIORITY_COLOR[id]] ?? t.dim,
+        iconColor: t[PRIORITY_COLOR[id]] ?? t.dim,
       })),
     ];
     const priorityControl = this.filterDD(t, "pri", fc.pri ? `Priority: ${PRIORITY_LABEL[fc.pri]}` : "Priority", fc.pri !== null, priorityItems, (k) => pickCascade("pri", k));
