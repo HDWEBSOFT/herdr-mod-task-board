@@ -1,6 +1,6 @@
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, Textarea, TextareaState, Input, InputState, Popover } from "gpui-base";
-import { agents, terminals, panes, spaces, run, theme, checking, window, readTextFile, writeTextFile, exec, appHome, home, hc, props, openOverlay, closeOverlay, layout, shared, setShared } from "herdr";
+import { agents, terminals, panes, spaces, run, theme, checking, window, readTextFile, writeTextFile, exec, appHome, home, hc, props, openOverlay, closeOverlay, layout, shared, setShared, nextCommand } from "herdr";
 import { URL } from "url";
 import { createHash } from "crypto";
 
@@ -620,7 +620,23 @@ export default class TaskBoard extends View {
     // here meant every overlay branch never ran: no input states, no focus
     // handle — dialogs rendered their fallbacks and nothing was typeable.
     _props = props() ?? _props ?? {};
-    if (_props?.peekBar) return;
+    if (_props?.peekBar) {
+      // Key-command listener lives on the bar copy by design: exactly one peek
+      // exists at a time (shared-singleton), so broadcast delivery reaches one
+      // listener, and that listener already knows its overlay, terminal and
+      // size — no shared bookkeeping. Board copies never register.
+      const pb0 = _props.peekBar;
+      cx.spawn(async (cx) => {
+        for (;;) {
+          const c = await nextCommand();
+          if (c !== "peeksize") continue;
+          const overlay = props()?.overlay;
+          if (overlay) closeOverlay(overlay);
+          bigPeek(null, pb0.terminal, pb0.detail, !pb0.full);
+        }
+      });
+      return;
+    }
     if (_props?.setup) {
       this.snap = { projects: _props.setup.projects ?? [], untracked: _props.setup.untracked ?? [] };
       this.installState = {};
@@ -1520,7 +1536,12 @@ export default class TaskBoard extends View {
       const label = a.pane_name || n?.label || a.program?.name || a.address;
       const detail = n?.detail ?? null;
       if (q) {
-        const hay = [label, detail, a.title, a.address, machine, place, a.program?.name, a.program?.key, a.app, a.status]
+        // Same context reach as the task cards: the project this agent's cwd
+        // belongs to (when the scan knows one) is part of the needle's hay.
+        const cwd = paneCwd.get(a.pane);
+        const projHit = cwd ? (this.snap?.projects ?? []).find((x) =>
+          (x.machine ?? null) === (machine ?? null) && cwdInRoot(cwd, x.root)) : null;
+        const hay = [label, detail, a.title, a.address, machine, machine == null ? "this computer" : null, place, a.program?.name, a.program?.key, a.app, a.status, projHit?.name]
           .filter(Boolean).join("\n").toLowerCase();
         if (!hay.includes(q)) continue;
       }
@@ -4404,12 +4425,20 @@ export default class TaskBoard extends View {
       const multi = visible.length > 1;
       const byCol = new Map();
       for (const x of visible) {
+        // The needle also matches the project's own context — its name, its
+        // machine (the machine id, or the chip label for the local one), and
+        // the workspace the scan found it in — so typing "macmini" surfaces
+        // every task parked on that machine, not just tasks that mention it.
+        // The root path itself is deliberately excluded: generic fragments
+        // like "users" would match everything and make the search useless.
+        const projHay = q ? [x.name, x.machine, x.machine == null ? "this computer" : null, x.spaceName].filter(Boolean).join("\n").toLowerCase() : "";
+        const projHit = Boolean(q) && projHay.includes(q);
         for (const col of x.columns) {
           if (!byCol.has(col.name)) byCol.set(col.name, { name: col.name, tasks: [] });
           const bucket = byCol.get(col.name);
           for (const task of col.tasks) {
             const pri = taskPriority(task, x);
-            if ((!fc.pri || pri === fc.pri) && (!fc.t || taskType(task) === fc.t) && matches(task)) bucket.tasks.push({ task, badge: multi ? x.name : null, machine: x.machine, root: x.root, spaceId: x.spaceId, priority: pri });
+            if ((!fc.pri || pri === fc.pri) && (!fc.t || taskType(task) === fc.t) && (projHit || matches(task))) bucket.tasks.push({ task, badge: multi ? x.name : null, machine: x.machine, root: x.root, spaceId: x.spaceId, priority: pri });
           }
         }
       }
