@@ -804,6 +804,21 @@ export default class TaskBoard extends View {
       this.handle = cx.focus_handle();
       this.handle.focus();
       if (this.startMode) cx.timer.after(150, () => { this.startInput?.focus(); });
+      // cmd+enter is keys.json-bound to "peeksize" and broadcasts to every
+      // shown copy — it is the primary action of whichever surface is up: the
+      // peek bar resizes, this form submits. Bindings eat the keystroke long
+      // before on_key_down could see it, so the command is the only path.
+      this.keyCombos = { size: null, close: null };
+      cx.spawn(async (cx) => {
+        for (;;) {
+          const c = await nextCommand();
+          if (c === "peeksize" && this.startMode) this.fireStartForm(cx);
+        }
+      });
+      cx.spawn(async (cx) => {
+        this.keyCombos = await keyCombos();
+        cx.notify();
+      });
       return;
     }
     if (_props?.newTask) {
@@ -3202,6 +3217,25 @@ export default class TaskBoard extends View {
     });
   }
 
+  // The spawn click and the cmd+enter key command both land here: validation
+  // lives once, the busy guard makes a double-fire harmless.
+  fireStartForm(cx) {
+    if (this.spawnState === "busy") return;
+    const d = props()?.detail;
+    if (!d || !this.startMode || !this.startInput) return;
+    const prompt = this.startInput.value().trim();
+    if (!prompt) return;
+    const title = this.detailTitle ?? d.title;
+    this.spawnState = "busy";
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const r = await this.spawnTaskAgent({ ...d, title }, prompt, cx);
+      this.spawnState = r.error ? `error:${r.error}` : "done";
+      cx.notify();
+      if (r.ok) closeOverlay(props().overlay);
+    });
+  }
+
   startView(t, d) {
     const busy = this.spawnState === "busy";
     const err = typeof this.spawnState === "string" && this.spawnState.startsWith("error:") ? this.spawnState.slice(6) : null;
@@ -3229,17 +3263,7 @@ export default class TaskBoard extends View {
           .when(!busy, (el) => el.hover((x) => x.opacity(0.88)))
           .on_click((e, cx) => {
             cx.stop_propagation();
-            if (busy) return;
-            const prompt = this.startInput.value().trim();
-            if (!prompt) return;
-            this.spawnState = "busy";
-            cx.notify();
-            cx.spawn(async (cx) => {
-              const r = await this.spawnTaskAgent({ ...d, title }, prompt, cx);
-              this.spawnState = r.error ? `error:${r.error}` : "done";
-              cx.notify();
-              if (r.ok) closeOverlay(props().overlay);
-            });
+            this.fireStartForm(cx);
           })
           .child(busy ? "spawning…" : "▶ spawn & start"))
         .child(div().flex_none().text_size(11).cursor_pointer().text_color(t.dim)
@@ -3247,7 +3271,10 @@ export default class TaskBoard extends View {
           .on_click((e, cx) => { cx.stop_propagation(); this.startMode = null; cx.notify(); })
           .child("back"))
         .child(div().flex_1())
-        .child(div().text_size(10).text_color(t.dim).child("hd-agent → pi → claude · new tab in the project's space")));
+        .child(div().text_size(10).text_color(t.dim).child((() => {
+          const combo = formatCombo(this.keyCombos?.size, window()?.platform);
+          return `${combo ? `${combo} submits · ` : ""}hd-agent → pi → claude · new tab in the project's space`;
+        })())));
   }
 
   noteRow(t, d) {
@@ -3368,14 +3395,17 @@ export default class TaskBoard extends View {
         .child(div().text_size(10).font_semibold().text_color(t.dim).child("LINKED TASK"))
         .child(v_flex().gap(5).p(8).rounded(6).border(1).border_color(t.border).bg(t.canvas)
           .child(h_flex().gap(8).items_center().flex_wrap()
-            .child(div().font_semibold().text_color(t.foreground).child([remoteName, remoteId].filter(Boolean).join(" · ") || "Source"))
-            .when(Boolean(remoteId), (el) => el.child(this.autoFetchButton(t, this.copiedAt.remoteId ? "Copied" : "Copy ID", (cx) => {
+            .child(h_flex().gap(5).items_center().flex_none()
+              .when(remoteProvider === "monday", (el) => el.child(image("mods/task-board/icon-monday.svg").w(18).h(13).flex_none()))
+              .child(div().font_semibold().text_color(t.foreground).child([remoteName, remoteId].filter(Boolean).join(" · ") || "Source")))
+            .when(Boolean(remoteId), (el) => el.child(this.suggestionButton(t, this.copiedAt.remoteId ? "Copied" : "Copy ID", (cx) => {
               cx.write_to_clipboard(remoteId);
               this.copiedAt.remoteId = true;
               cx.notify();
               cx.timer.after(1200, () => { this.copiedAt.remoteId = false; cx.notify(); });
-            })))
-            .when(Boolean(remoteRef), (el) => el.child(this.autoFetchButton(t, remoteName ? `Open in ${remoteName}` : "Open source", (cx) => cx.open_url(remoteRef)))))
+            }, { icon: "copy" })))
+            .when(Boolean(remoteRef), (el) => el.child(this.suggestionButton(t, remoteName ? `Open in ${remoteName}` : "Open source",
+              (cx) => cx.open_url(remoteRef), { icon: "external-link" }))))
           .when(Boolean(meta["remote-ref"] && !remoteRef), (el) => el.child(div().text_size(11).text_color(t.muted).child(meta["remote-ref"])))
           .when(Boolean(remoteTitle && remoteTitle !== currentTitle), (el) => el.child(div().text_size(11).text_color(t.muted).child(`Source title: ${remoteTitle}`)))
           .child(div().text_size(11).text_color(t.muted).child(`Source status: ${remoteStatus || "Not recorded"}`))
@@ -3395,7 +3425,7 @@ export default class TaskBoard extends View {
               .hover((x) => x.bg(t.hover))
               .tooltip(`${u} — open in browser`)
               .on_click((e, cx) => { cx.stop_propagation(); cx.open_url(u); })
-              .child(div().flex_none().text_size(10).child("↗"))
+              .child(svg("mods/task-board/icon-external-link.svg").size(12).flex_none())
               .child(div().flex_1().min_w(0).truncate().child(label));
           }))
           .when(links.length > 8, (el) => el.child(div().text_size(10).text_color(t.dim).px(4)
@@ -3764,7 +3794,7 @@ export default class TaskBoard extends View {
     this.refreshLocalLinks(s, cx, source.id);
   }
 
-  suggestionButton(t, label, action, { tone = null, primary = false, disabled = false } = {}) {
+  suggestionButton(t, label, action, { tone = null, primary = false, disabled = false, icon = null } = {}) {
     const color = tone ? t[tone] : null;
     return h_flex().h(24).px(8).gap(5).rounded(6).flex_none().items_center().border(1)
       .border_color(disabled ? t.border : primary ? t.accent : color ?? t.border)
@@ -3773,6 +3803,7 @@ export default class TaskBoard extends View {
       .when(!disabled, (el) => el.cursor_pointer().hover((x) => primary ? x.opacity(0.88) : x.bg(t.hover))
         .on_click((e, cx) => { cx.stop_propagation(); action(cx); }))
       .when(Boolean(color && !primary), (el) => el.child(div().size(6).flex_none().rounded_full().bg(disabled ? t.dim : color)))
+      .when(Boolean(icon), (el) => el.child(svg(`mods/task-board/icon-${icon}.svg`).size(12).flex_none()))
       .child(label);
   }
 
