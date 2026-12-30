@@ -193,7 +193,60 @@ board. The task selection prompt is shown for manual review, not sent to AI.
 
 The board ID is the only project value sent to Monday. The connector sends
 the token directly to Monday in the authorization header, not through Herdr.
-Results only appear in the dialog: no tracker edits, Backlog changes, or cron jobs.
+Preview results only appear in the dialog. Preview never edits the tracker or
+Backlog and never installs or starts a scheduled job.
+
+### Auto fetch (opt-in)
+
+In **Setup → Auto fetch**, refresh the machine status, then confirm **Install**
+for the project machine. This sets up one user timer per machine account:
+`launchd` on macOS or `systemd --user` on Linux, with Python 3.9 or later.
+The user's scheduler must be running; closing the Herdr window does not stop
+it, but logging out, sleep, or an offline machine can delay checks. Install
+does not approve or fetch any source.
+
+In **Sources**, refresh Auto fetch and choose **Enable auto fetch** next to
+one saved Monday source. Confirm to authorize recurring **reads** for that
+source and connection. Only enabled sources use their **Scan interval**
+(default `1h`). Refresh to see the last attempt, last success, next eligible
+check, and result or error. The first complete check saves a baseline. Later
+checks report new or changed matches and matches that disappeared. A check
+is limited to 10 pages (500 active items); if it is incomplete or fails, it
+keeps the last good result instead of reporting no changes. **Run history**
+shows the latest 30 Auto fetch attempts per source, newest first, with item
+counts or a short error. Preview runs are not recorded. Pausing keeps the
+history; uninstalling clears it along with approvals.
+
+Use **Pause** to revoke approval for one source, or **Uninstall** to remove
+that machine's worker and revoke its approvals. A deleted source or changed
+board/connection will not be read; confirm again after updating the source.
+Auto fetch never creates tasks, changes status, posts comments, sends data to
+AI, or starts agents. The worker does not write `.tasks.md`. It keeps counts,
+item fingerprints and up to 50 candidate IDs and titles on the project machine;
+run history contains no titles or tokens.
+
+Use **Review suggestions** in the board header for pending items in the selected
+machine, workspace and project. **Suggestions** is also available under each
+source. **Dismiss** hides that version; **Undo** restores it. A change to the
+title, status or labels can bring the item back. Already linked items don't add
+to the pending count. **Run history → View matches** shows retained match IDs
+and their current local columns. Completed runs show checked, matched, and
+not matched counts; these details are not backfilled for earlier runs.
+
+**Preview** is a separate, manual sample. In either review, **Add to Backlog →
+Confirm add** creates a local task with `remote-*` metadata (see `tasks-md.md`).
+The action checks all columns and refuses to overwrite a concurrent edit.
+A remote file over the safe edit limit must be edited from its project machine.
+**Task Detail → Linked task** shows the source title/status separately from
+local work, with **Copy ID** and **Open in Monday**. It overlays the latest
+available worker snapshot without rewriting `.tasks.md`. The file keeps the
+snapshot saved when you imported the item. Set the source's
+**Primary status column ID** if there is more than one Monday status column.
+
+If Setup offers **Update worker**, confirm on the correct machine. Updating a
+recognized worker leaves its approvals, state, and timer in place; published
+counts and details appear after the next completed scan. Do not uninstall to
+upgrade: uninstall clears state.
 
 ## How it finds projects
 

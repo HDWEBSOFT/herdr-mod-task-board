@@ -6,7 +6,6 @@ import json
 import os
 import plistlib
 import re
-import shutil
 import stat
 import subprocess
 import sys
@@ -18,17 +17,35 @@ if os.name == 'posix':
     import fcntl
 
 LABEL = 'dev.herdr.taskboard-autofetch'
+WORKER_VERSION = 2
+# The released v1 script has no version marker; do not replace an unknown script at that path.
+V1_SCRIPT_SHA256 = 'e8b6ebc75ffc99a9dbd46f9f931d1a74f66f0627e0f97be7f78a2e506679b44e'
+STATE_LIMIT = 4 << 20
+STATUS_LIMIT = 1 << 20
+DISMISSAL_LIMIT = 2000
+LINKED_DETAIL_BUDGET = 1 << 20
+SCRIPT_LIMIT = 256 << 10
+SOURCE_LIMIT = 64
+PAGE_LIMIT = 10
+DETAIL_LIMIT = 50
+SCAN_LIMIT = PAGE_LIMIT * DETAIL_LIMIT
 RUN_HISTORY_LIMIT = 30
+CURRENT_DETAILS_LIMIT = 2 * DETAIL_LIMIT
+TEXT_CONTROLS = re.compile(r'[\x00-\x1f\x7f-\x9f\ud800-\udfff]')
+SCRIPT_VERSION = re.compile(r'^WORKER_VERSION = ([0-9]{1,4})$', re.M)
 BOARD = re.compile(r'https://([a-z0-9][a-z0-9-]*\.monday\.com)/boards/([1-9][0-9]{0,19})(?:/views/[1-9][0-9]{0,19})?/?', re.I | re.ASCII)
 SOURCE = re.compile(r'[a-z0-9]+(?:-[a-z0-9]+)*')
 REF = re.compile(r'env-[a-f0-9]{64}')
 ITEM = re.compile(r'[1-9][0-9]{0,19}')
+COLUMN = re.compile(r'[a-zA-Z0-9_-]{1,80}')
+META = re.compile(r'[-*]\s+(\w[\w-]*)\s*:\s*(.+)', re.ASCII)
 FIELDS = '''cursor items { id name updated_at column_values(types: [status, tags, dropdown]) {
-  ... on StatusValue { label }
+  ... on StatusValue { id label }
   ... on TagsValue { tags { name } }
   ... on DropdownValue { values { label } }
 } }'''
-FIRST = 'query TaskBoardScan($ids: [ID!]!) { boards(ids: $ids) { id url hierarchy_type items_page(limit: 50) { ' + FIELDS + ' } } }'
+FIRST = ('query TaskBoardScan($ids: [ID!]!) { boards(ids: $ids) { id url hierarchy_type columns(types: [status]) { id title }'
+         ' items_page(limit: 50) { ' + FIELDS + ' } } }')
 NEXT = 'query TaskBoardScanNext($cursor: String!) { next_items_page(limit: 50, cursor: $cursor) { ' + FIELDS + ' } }'
 
 
@@ -62,24 +79,33 @@ def atomic(path, data):
         Path(name).unlink(missing_ok=True)
 
 
-def source(path, key):
-    if not path.is_absolute() or path.name != '.tasks.md' or len(key) > 48 or not SOURCE.fullmatch(key):
+def read_tasks(path):
+    if not path.is_absolute() or path.name != '.tasks.md':
         raise Failure('invalid-source')
-    # Repositories are not trusted. Read a bounded header; never follow a task-file symlink.
+    # Repositories are not trusted. Never follow a task-file symlink.
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as fp:
         if not stat.S_ISREG(os.fstat(fp.fileno()).st_mode):
             raise Failure('invalid-source')
         text = fp.read(1048577)
     if len(text) > 1048576:
         raise Failure('invalid-source')
+    return text.decode('utf-8')
+
+
+def project_meta(text):
     meta = {}
-    for line in text.decode('utf-8').splitlines():
+    for line in text.splitlines():
         line = line.strip()
         if re.match(r'^##\s+', line):
             break
-        m = re.fullmatch(r'[-*]\s+(\w[\w-]*)\s*:\s*(.+)', line, re.ASCII)
-        if m:
+        if m := META.fullmatch(line):
             meta[m[1]] = m[2].strip()
+    return meta
+
+
+def source(meta, key):
+    if len(key) > 48 or not SOURCE.fullmatch(key):
+        raise Failure('invalid-source')
     url = meta.get(f'suggest-source-{key}', '')
     ref = meta.get(f'suggest-connection-{key}', '')
     interval = meta.get(f'suggest-interval-{key}', '1h')
@@ -88,10 +114,34 @@ def source(path, key):
     seconds = int(interval[:-1]) * {'m': 60, 'h': 3600, 'd': 86400}[interval[-1]]
     filters = [[v.strip() for v in meta.get(f'suggest-{kind}-{key}', '').split(',') if v.strip()]
                for kind in ('statuses', 'labels')]
-    return url, ref, seconds, filters
+    column = meta.get(f'suggest-status-column-{key}', '')
+    if column and not COLUMN.fullmatch(column):
+        raise Failure('invalid-source')
+    return url, ref, seconds, filters, column
 
 
-def token_for(path, key, url, ref, connections):
+def linked_ids(text, url):
+    host, board_id = BOARD.fullmatch(url).groups()
+    prefix = f'https://{host.lower()}/boards/{board_id}/pulses/'
+    links = set()
+    meta = None
+    in_column = False
+    for line in [*text.splitlines(), '']:
+        if meta is not None:
+            if m := META.fullmatch(line.strip()):
+                meta[m[1]] = m[2].strip()
+                continue
+            ident = meta.get('remote-id', '')
+            ref = re.split(r'[?#]', meta.get('remote-ref', ''), maxsplit=1)[0].rstrip('/').lower()
+            if meta.get('remote-provider') == 'monday' and ITEM.fullmatch(ident) and ref == prefix + ident:
+                links.add(ident)
+        if re.match(r'^##\s+', line):
+            in_column = True
+        meta = {} if in_column and re.match(r'^###\s+\S', line) else None
+    return links
+
+
+def connection_entry(path, key, url, ref, connections):
     # Same reference as Source Setup: the path cannot be redirected by editing the connection record.
     try:
         record = json.loads(private_read(connections / (ref + '.json'), 8192, mask=0o022))
@@ -100,8 +150,15 @@ def token_for(path, key, url, ref, connections):
         if (not env.is_absolute() or env.resolve().is_relative_to(path.parent.resolve())
                 or 'env-' + digest([str(path), key, url, value]) != ref):
             raise Failure('connection')
-        data = private_read(env, 65536)
+        return env
     except (OSError, ValueError, TypeError, KeyError) as exc:
+        raise Failure('connection') from exc
+
+
+def token_for(path, key, url, ref, connections):
+    try:
+        data = private_read(connection_entry(path, key, url, ref, connections), 65536)
+    except (OSError, ValueError) as exc:
         raise Failure('connection') from exc
     entries = re.findall(r'(?m)^[ \t]*(?:export[ \t]+)?MONDAY_API_TOKEN[ \t]*=[ \t]*([^\r\n]*)', data)
     match = re.fullmatch(r'''(["']?)([A-Za-z0-9._~+/=-]+)\1[ \t]*(?:\#.*)?''', entries[0]) if len(entries) == 1 else None
@@ -130,44 +187,101 @@ def request(token, query, variables):
     return result['data']
 
 
-def snapshot(url, token, filters, authorized):
+def snapshot(url, token, filters, column, approval, authorized):
+    def clean(text):
+        return ' '.join(TEXT_CONTROLS.sub(' ', text.replace(token, '[redacted]')).split())
+
+    def display(text, limit=220):
+        return text.encode()[:limit].decode('utf-8', 'ignore').rstrip()
+
     host, board_id = BOARD.fullmatch(url).groups()
+    if token in url:
+        raise Failure('board')
     authorized()
     boards = request(token, FIRST, {'ids': [board_id]})['boards']
     if len(boards) != 1 or boards[0]['id'] != board_id or boards[0]['url'].rstrip('/') != f'https://{host.lower()}/boards/{board_id}':
         raise Failure('board')
-    if boards[0]['hierarchy_type'] != 'classic':
+    board = boards[0]
+    if board['hierarchy_type'] != 'classic':
         raise Failure('board-type')
-    page = boards[0]['items_page']
-    seen, cursors, matches, titles = set(), set(), {}, {}
+    columns = {c['id']: display(clean(c['title']), 120) for c in board['columns']
+               if COLUMN.fullmatch(c['id']) and token not in c['id']}
+    primary = column if column in columns else None
+    if not column and len(board['columns']) == len(columns) == 1:
+        primary = next(iter(columns))
+    column_choices = [{'id': ident, 'title': columns[ident]} for ident in
+                      sorted(columns, key=lambda ident: ident != primary)[:DETAIL_LIMIT]]
+    page = board['items_page']
+    cursors, matches, rows = set(), {}, {}
     statuses, labels = (set(values) for values in filters)
-    for index in range(10):
-        items = page['items']
-        if not isinstance(items, list) or len(items) > 50:
-            raise Failure('api')
+    for index in range(PAGE_LIMIT):
+        items = page.get('items')
+        if not isinstance(items, list) or len(items) > DETAIL_LIMIT or 'cursor' not in page:
+            raise Failure('incomplete')
         for item in items:
             ident = item['id']
-            if not ITEM.fullmatch(ident) or ident in seen:
+            if not ITEM.fullmatch(ident) or token in ident or ident in rows:
                 raise Failure('incomplete')
-            seen.add(ident)
             cols = item['column_values']
             item_statuses = {' '.join(c['label'].split()) for c in cols if c.get('label')}
             item_labels = {' '.join(e['name'].split()) for c in cols for e in c.get('tags', [])}
             item_labels.update(' '.join(e['label'].split()) for c in cols for e in c.get('values', []))
+            item_name = item['name']
+            item_title = clean(item_name)
+            by_column = {c['id']: clean(c['label']) for c in cols if c.get('label')}
+            rows[ident] = {'id': ident, 'name': display(item_title), 'status': display(by_column.get(primary, '')) or None,
+                           'fingerprint': digest([approval, ident, item_title, sorted(by_column.items()),
+                                                  sorted({clean(label) for label in item_labels})])}
             if (not statuses or statuses & item_statuses) and (not labels or labels & item_labels):
-                name = item['name'].replace(token, '[redacted]')
-                matches[ident] = digest([name, item['updated_at'], sorted(item_statuses), sorted(item_labels)])
-                titles[ident] = ' '.join(name.split())[:220]
+                # Keep the v1 delta digest. Dismiss uses the separate digest above, without updated_at.
+                matches[ident] = digest([item_name.replace(token, '[redacted]'), item['updated_at'], sorted(item_statuses), sorted(item_labels)])
         cursor = page['cursor']
         if cursor is None:
-            authorized()
-            return matches, len(seen), titles
-        if index == 9 or not isinstance(cursor, str) or not cursor or len(cursor) > 8192 or cursor in cursors:
+            return matches, rows, column_choices, primary
+        if index == PAGE_LIMIT - 1 or not isinstance(cursor, str) or not cursor or len(cursor) > 8192 or cursor in cursors:
             raise Failure('incomplete')
         cursors.add(cursor)
         authorized()
         page = request(token, NEXT, {'cursor': cursor})['next_items_page']
     raise Failure('incomplete')
+
+
+def json_bytes(value):
+    return json.dumps(value, ensure_ascii=False, separators=(',', ':')).encode()
+
+
+def approved(entry, meta):
+    path = Path(entry['path'])
+    try:
+        config = source(meta, entry['key'])
+        if str(path.parent.resolve()) == entry['repo'] and config[:2] == (entry['url'], entry['ref']):
+            return config
+    except (OSError, ValueError, Failure):
+        pass
+    raise Failure('approval-changed')
+
+
+def read_projection(path):
+    try:
+        return read_tasks(Path(path))
+    except (OSError, ValueError, Failure):
+        return ''
+
+
+def review_current(entry, config):
+    # A v1 scheduler can update success/baseline without updating the review projection.
+    return (entry.get('reviewAt') is not None and entry.get('reviewAt') == entry.get('success')
+            and entry.get('filters') == digest(config[3]))
+
+
+def pending_ids(entry):
+    decisions = entry.get('dismissals', {})
+    return [ident for ident in entry['baseline'] if not decisions.get(ident)]
+
+
+def linked_snapshot(entry, row, config):
+    return dict(row, stale=bool(entry.get('error')) or row['syncedAt'] != entry['success']
+                           or entry.get('reviewColumn') != config[4] or not review_current(entry, config))
 
 
 class Worker:
@@ -192,7 +306,7 @@ class Worker:
 
     def load(self):
         try:
-            state = json.loads(private_read(self.state, 4194304))
+            state = json.loads(private_read(self.state, STATE_LIMIT))
         except FileNotFoundError:
             return {'version': 1, 'sources': {}}
         if state.get('version') != 1 or not isinstance(state.get('sources'), dict):
@@ -200,22 +314,98 @@ class Worker:
         return state
 
     def save(self, state):
-        atomic(self.state, json.dumps(state, separators=(',', ':')).encode())
+        entries = sorted(state['sources'].values(), key=lambda e: e.get('success') or 0)
+        for entry in entries:
+            if 'matchHistory' in entry:
+                retained = {str(run['at']) for run in entry.get('history', []) if 'matched' in run}
+                entry['matchHistory'] = {at: detail for at, detail in entry['matchHistory'].items() if at in retained}
+        data = json_bytes(state)
+        if len(data) <= STATE_LIMIT:
+            atomic(self.state, data)
+            return
+        # A few large linked boards must not displace live review rows for every other source.
+        linked = [(entry, len(json_bytes(entry['linked']))) for entry in entries if entry.get('linked')]
+        excess = sum(size for _, size in linked) - LINKED_DETAIL_BUDGET
+        for entry, size in linked:
+            if excess <= 0:
+                break
+            del entry['linked']
+            excess -= size
+        data = json_bytes(state)
+        if len(data) > STATE_LIMIT:
+            # Keep approvals, baseline hashes, decisions and run totals; evict oldest evidence first.
+            excess = len(data) - STATE_LIMIT
+            evidence = [(int(at), entry['matchHistory'], at) for entry in entries for at in entry.get('matchHistory', {})]
+            for _, history, at in sorted(evidence, key=lambda e: e[0]):
+                excess -= len(json_bytes(history.pop(at)))
+                if excess <= 0:
+                    break
+            # Reclaim optional rows from older sources before the latest scan's detail.
+            for entry in entries:
+                for field in ('linked', 'statusColumns', 'suggestions'):
+                    if excess <= 0:
+                        break
+                    if field in entry:
+                        excess -= len(json_bytes(entry.pop(field)))
+                if excess <= 0:
+                    break
+            data = json_bytes(state)
+        if len(data) > STATE_LIMIT:
+            raise Failure('state-limit')
+        atomic(self.state, data)
+
+    def worker_version(self):
+        try:
+            code = private_read(self.script, SCRIPT_LIMIT, mask=0o022)
+        except (OSError, ValueError, Failure):
+            return None
+        marker = SCRIPT_VERSION.search(code)
+        if marker:
+            return int(marker[1])
+        return 1 if hashlib.sha256(code.encode()).hexdigest() == V1_SCRIPT_SHA256 else None
+
+    def upgrade(self, code):
+        data = code.encode()
+        marker = SCRIPT_VERSION.search(code)
+        if not marker or int(marker[1]) != WORKER_VERSION or len(data) > SCRIPT_LIMIT:
+            raise Failure('worker-upgrade')
+        try:
+            installed_code = private_read(self.script, SCRIPT_LIMIT, mask=0o022)
+            if installed_code == code:
+                return
+            compile(code, str(self.script), 'exec')
+        except (OSError, ValueError, SyntaxError, Failure) as exc:
+            raise Failure('worker-upgrade') from exc
+        if hashlib.sha256(installed_code.encode()).hexdigest() != V1_SCRIPT_SHA256:
+            raise Failure('worker-upgrade')
+        self.load()  # Check state can be read before changing the script the scheduler runs.
+        atomic(self.script, data)
 
     def enable(self, path, key, expected_url, expected_ref, connections):
         if not self.script.is_file() or not scheduler_active(self):
             raise Failure('not-installed')
-        url, ref, _, _ = source(path, key)
+        url, ref, *_ = source(project_meta(read_tasks(path)), key)
         if (url, ref) != (expected_url, expected_ref) or not connections.is_absolute():
             raise Failure('approval-changed')
         state = self.load()
         ident = digest([str(path), key])
-        if len(state['sources']) >= 64 and ident not in state['sources']:
+        if len(state['sources']) >= SOURCE_LIMIT and ident not in state['sources']:
             raise Failure('source-limit')
         previous = state['sources'].get(ident, {})
-        state['sources'][ident] = {'path': str(path), 'key': key, 'url': url, 'ref': ref,
-                                   'repo': str(path.parent.resolve()), 'connections': str(connections),
-                                   'next': int(time.time()), 'history': previous.get('history', [])}
+        identity = {'path': str(path), 'key': key, 'url': url, 'ref': ref,
+                    'repo': str(path.parent.resolve()), 'connections': str(connections)}
+        if all(previous.get(k) == v for k, v in identity.items()):
+            if not previous.get('paused') and previous.get('next') is not None:
+                return
+            entry = previous
+            entry.pop('paused', None)
+            if entry.get('error') == 'approval-changed':
+                entry['error'] = None
+                entry['reviewAt'] = None
+        else:
+            entry = {**identity, 'history': previous.get('history', []), 'matchHistory': previous.get('matchHistory', {})}
+        entry['next'] = int(time.time())
+        state['sources'][ident] = entry
         self.save(state)
 
     def tick(self, now):
@@ -229,35 +419,61 @@ class Worker:
             return
         entry = due[0]
         path, key = Path(entry['path']), entry['key']
+        # A pause/resume can start two attempts in the same second; do not overwrite run evidence.
+        while any(run['at'] == now for run in entry.get('history', [])):
+            now += 1
         entry['attempt'] = now
         run = {'at': now, 'trigger': 'automatic'}
         interval = 3600
         try:
-            def approved():
+            def read_approved():
                 try:
-                    config = source(path, key)
+                    text = read_tasks(path)
                 except (OSError, ValueError, Failure) as exc:
                     raise Failure('approval-changed') from exc
-                if str(path.parent.resolve()) != entry['repo'] or config[:2] != (entry['url'], entry['ref']):
-                    raise Failure('approval-changed')
-                return config
+                return text, approved(entry, project_meta(text))
 
-            url, ref, interval, filters = approved()
+            _, config = read_approved()
+            url, ref, interval, filters, column = config
+            connections = Path(entry['connections'])
+            token = token_for(path, key, url, ref, connections)
+
             def unchanged():
-                if approved() != (url, ref, interval, filters):
+                text, latest = read_approved()
+                if latest != config:
                     raise Failure('config-changed')
-            token = token_for(path, key, url, ref, Path(entry['connections']))
-            current, scanned, titles = snapshot(url, token, filters, unchanged)
-            previous = entry.get('baseline') if entry.get('filters') == digest(filters) else None
-            counts = dict(scanned=scanned, new=None if previous is None else sum(key not in previous for key in current),
-                          changed=None if previous is None else sum(key in previous and previous[key] != value for key, value in current.items()),
+                # Recheck the connection record without carrying secret material into state.
+                connection_entry(path, key, url, ref, connections)
+                return text
+            binding = [str(path), key, url, ref, entry['repo'], entry['connections']]
+            current, rows, columns, primary = snapshot(url, token, filters, column, binding, unchanged)
+            links = linked_ids(unchanged(), url)
+            filter_hash = digest(filters)
+            previous = entry.get('baseline') if entry.get('filters') == filter_hash else None
+            counts = dict(scanned=len(rows), matched=len(current), unmatched=len(rows) - len(current),
+                          new=None if previous is None else len(current.keys() - previous.keys()),
+                          changed=None if previous is None else sum(i in previous and previous[i] != value for i, value in current.items()),
                           removed=None if previous is None else len(previous.keys() - current.keys()))
-            # Keep a bounded list for human review, separate from the task file.
-            prior_ids = [item['id'] for item in entry.get('suggestions', [])] if previous is not None else []
-            additions = [ident for ident in current if previous is None or ident not in previous]
-            candidates = list(dict.fromkeys([*additions, *(ident for ident in prior_ids if ident in current)]))[:50]
-            entry.update(baseline=current, filters=digest(filters), success=now, error=None,
-                         suggestions=[{'id': ident, 'name': titles[ident]} for ident in candidates], **counts)
+            decisions = entry.get('dismissals', {}).copy()
+            for ident, fingerprint in decisions.items():
+                if fingerprint and ident in rows and rows[ident]['fingerprint'] != fingerprint:
+                    decisions[ident] = None
+            # Keep a spare page for local dismiss/undo; link and decision state must not change history.
+            candidates = sorted(current, key=lambda i: (bool(decisions.get(i)), i in links, i not in decisions,
+                                                         previous is not None and i in previous))
+            suggestions = [dict(rows[i], syncedAt=now, reason='changed' if i in decisions and not decisions[i] else None)
+                           for i in candidates[:CURRENT_DETAILS_LIMIT]]
+            cached = {row['id'] for row in suggestions}
+            recently_dismissed = [i for i in entry.get('recentDismissals', []) if decisions.get(i)]
+            suggestions.extend(dict(rows[i], syncedAt=now, reason=None) for i in recently_dismissed
+                               if i not in cached and i in current)
+            linked = {i: dict(id=i, name=rows[i]['name'], status=rows[i]['status'], syncedAt=now) for i in rows if i in links}
+            linked.update((i, row) for i, row in entry.get('linked', {}).items() if i in links and i not in rows)
+            entry.update(baseline=current, filters=filter_hash, success=now, error=None, reviewAt=now,
+                         reviewColumn=column, statusColumns=columns, statusColumn=primary, suggestions=suggestions,
+                         linked=dict(list(linked.items())[:SCAN_LIMIT]), dismissals=decisions, recentDismissals=recently_dismissed,
+                         **counts)
+            entry.setdefault('matchHistory', {})[str(now)] = {'url': url, 'ids': list(current)[:DETAIL_LIMIT]}
             run.update(outcome='baseline' if previous is None else 'success', **counts)
         except Failure as exc:
             entry['error'] = str(exc)
@@ -270,15 +486,150 @@ class Worker:
             entry['next'] = None
         else:
             entry['next'] = now + max(interval, 900 if entry['error'] == 'rate' else 60)
-        self.save(state)
+        try:
+            self.save(state)
+        except Failure as exc:
+            if str(exc) != 'state-limit':
+                raise
+            state = self.load()
+            entry = state['sources'][digest([str(path), key])]
+            error = {'at': now, 'trigger': 'automatic', 'outcome': 'error', 'error': 'state-limit'}
+            entry.update(attempt=now, next=now + max(interval, 60), error='state-limit',
+                         history=[error, *entry.get('history', [])][:RUN_HISTORY_LIMIT])
+            self.save(state)
 
-    def status(self, path=None):
+    def status(self, path=None, key=None):
         state = self.load()
         installed = self.script.is_file()
         active = installed and scheduler_active(self)
-        return {'installed': installed, 'active': active, 'heartbeat': state.get('heartbeat') if active else None,
-                'sources': {e['key']: {k: e.get(k) for k in ('attempt', 'success', 'next', 'error', 'new', 'changed', 'removed', 'scanned', 'paused', 'history', 'suggestions', 'url', 'ref')}
-                            for e in state['sources'].values() if e['path'] == path}}
+        result = {'installed': installed, 'active': active, 'heartbeat': state.get('heartbeat') if active else None,
+                  'workerVersion': self.worker_version(), 'sources': {}}
+        entries = [e for e in state['sources'].values() if e['path'] == path and (key is None or e['key'] == key)]
+        if not entries:
+            return result
+        text = read_projection(path)
+        meta = project_meta(text)
+        for entry in entries:
+            data = {k: entry.get(k) for k in ('attempt', 'success', 'next', 'error', 'new', 'changed', 'removed', 'scanned',
+                                             'matched', 'unmatched', 'paused', 'history', 'suggestions', 'url', 'ref')}
+            data.update(linked=None, statusColumns=None, statusColumn=None, suggestionsLimited=False)
+            try:
+                config = approved(entry, meta)
+            except Failure:
+                data.update(error='approval-changed', matched=None, unmatched=None, suggestions=None)
+            else:
+                links = linked_ids(text, entry['url'])
+                linked = entry.get('linked')
+                if linked is not None:
+                    data['linked'] = {i: linked_snapshot(entry, row, config) for i, row in linked.items() if i in links}
+                if entry.get('reviewAt') == entry.get('success'):
+                    data['statusColumns'] = entry.get('statusColumns')
+                    if entry.get('reviewColumn') == config[4]:
+                        data['statusColumn'] = entry.get('statusColumn')
+                if review_current(entry, config):
+                    if entry.get('reviewColumn') != config[4]:
+                        data['suggestions'] = None
+                    else:
+                        decisions = entry.get('dismissals', {})
+                        rows = [row for row in (entry.get('suggestions') or []) if not decisions.get(row['id'])]
+                        rows.sort(key=lambda row: row['id'] in links)
+                        rows = rows[:DETAIL_LIMIT]
+                        data.update(suggestions=rows, suggestionsLimited=len(pending_ids(entry)) > len(rows))
+                elif 'reviewAt' in entry:
+                    data.update(matched=None, unmatched=None, suggestions=None)
+            result['sources'][entry['key']] = data
+        excess = len(json_bytes(result)) + 1 - STATUS_LIMIT
+        if excess > 0:
+            result['detailsLimited'] = True
+            excess += len(',"detailsLimited":true')
+            # Keep source summaries and usable details; a one-source retry can load omitted rows.
+            for field in ('linked', 'suggestions', 'statusColumns'):
+                for data in result['sources'].values():
+                    if data[field] is not None:
+                        excess -= len(json_bytes(data[field])) - len('null')
+                        data[field] = None
+                        if field == 'suggestions' and data['matched']:
+                            data['suggestionsLimited'] = True
+                    if excess <= 0:
+                        return result
+        return result
+
+    def inbox(self, path):
+        entries = [e for e in self.load()['sources'].values() if e['path'] == path]
+        sources = {}
+        if entries:
+            meta = project_meta(read_projection(path))
+            for entry in entries:
+                data = {k: entry.get(k) for k in ('url', 'ref', 'success', 'error', 'paused', 'next')}
+                data.update(matched=None, ids=None)
+                try:
+                    config = approved(entry, meta)
+                except Failure:
+                    data['error'] = 'approval-changed'
+                else:
+                    if review_current(entry, config):
+                        data.update(matched=entry['matched'], ids=pending_ids(entry))
+                sources[entry['key']] = data
+        return {'workerVersion': self.worker_version(), 'sources': sources}
+
+    def matches(self, path, key, at):
+        entry = self.load()['sources'].get(digest([path, key]), {})
+        run = next((r for r in entry.get('history', []) if str(r['at']) == at), {})
+        detail = entry.get('matchHistory', {}).get(at, {}) if 'matched' in run else {}
+        return {'matches': detail.get('ids'), 'matched': run.get('matched'), 'url': detail.get('url')}
+
+    def linked(self, path, ref, ident):
+        entries = [e for e in self.load()['sources'].values() if e['path'] == path and ident in e.get('linked', {})]
+        if not ITEM.fullmatch(ident) or not entries:
+            return {'item': None, 'stale': True}
+        ref = re.split(r'[?#]', ref, maxsplit=1)[0].rstrip('/').lower()
+        text = read_projection(path)
+        meta = project_meta(text)
+        items = []
+        for entry in entries:
+            host, board = BOARD.fullmatch(entry['url']).groups()
+            if ref != f'https://{host.lower()}/boards/{board}/pulses/{ident}' or ident not in linked_ids(text, entry['url']):
+                continue
+            try:
+                config = approved(entry, meta)
+            except Failure:
+                continue
+            items.append(linked_snapshot(entry, entry['linked'][ident], config))
+        item = max(items, key=lambda row: (row['syncedAt'], not row['stale']), default=None)
+        return {'item': item, 'stale': item is None or item['stale']}
+
+    def decide(self, path, key, ident, fingerprint, undo):
+        if not ITEM.fullmatch(ident) or not re.fullmatch(r'[a-f0-9]{64}', fingerprint):
+            raise Failure('stale-suggestion')
+        state = self.load()
+        entry = state['sources'].get(digest([path, key]))
+        if entry is None:
+            raise Failure('stale-suggestion')
+        try:
+            config = approved(entry, project_meta(read_projection(path)))
+        except Failure as exc:
+            raise Failure('stale-suggestion') from exc
+        decisions = entry.setdefault('dismissals', {})
+        rows = entry.get('suggestions', [])
+        row = next((r for r in rows if r['id'] == ident and r.get('fingerprint') == fingerprint), None)
+        recent = [i for i in entry.get('recentDismissals', []) if i != ident]
+        if undo:
+            if decisions.get(ident) != fingerprint:
+                raise Failure('stale-suggestion')
+            del decisions[ident]
+            if row is not None:
+                entry['suggestions'] = [row, *(r for r in rows if r is not row)]
+        else:
+            if not review_current(entry, config) or entry.get('reviewColumn') != config[4] or row is None:
+                raise Failure('stale-suggestion')
+            if decisions.get(ident) == fingerprint:
+                return
+            if ident not in decisions and sum(len(e.get('dismissals', {})) for e in state['sources'].values()) >= DISMISSAL_LIMIT:
+                raise Failure('dismissal-limit')
+            decisions[ident] = fingerprint
+            recent.insert(0, ident)
+        entry['recentDismissals'] = recent[:DETAIL_LIMIT]
+        self.save(state)
 
 
 def call(command):
@@ -374,9 +725,17 @@ def main(args):
     action, *params = args
     if action == 'status':
         return worker.status(*params)
+    if action == 'inbox':
+        return worker.inbox(*params)
+    if action == 'matches':
+        return worker.matches(*params)
+    if action == 'linked':
+        return worker.linked(*params)
     with worker.locked():
         if action == 'install':
             install(worker, params[0].encode())
+        elif action == 'upgrade':
+            worker.upgrade(*params)
         elif action == 'remove':
             remove(worker)
         elif action == 'enable':
@@ -389,6 +748,9 @@ def main(args):
             if entry is not None:
                 entry.update(paused=True, next=None)
                 worker.save(state)
+        elif action in ('dismiss', 'undo'):
+            worker.decide(*params, undo=action == 'undo')
+            return {}
         elif action == 'tick':
             worker.tick(int(time.time()))
             return {}
@@ -399,7 +761,7 @@ def main(args):
 
 if __name__ == '__main__':
     try:
-        print(json.dumps(main(sys.argv[1:])))
+        sys.stdout.buffer.write(json_bytes(main(sys.argv[1:])) + b'\n')
     except Failure as error:
         print(json.dumps({'error': str(error)}))
     except subprocess.SubprocessError:
