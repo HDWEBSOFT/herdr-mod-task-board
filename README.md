@@ -228,16 +228,19 @@ AI, or starts agents. The worker does not write `.tasks.md`. It keeps counts,
 item fingerprints and up to 50 candidate IDs and titles on the project machine;
 run history contains no titles or tokens.
 
-Use **Review suggestions** in the board header for pending items in the selected
-machine, workspace and project. **Suggestions** is also available under each
+Use **Suggestions**, next to **New task** in the board header, to review saved
+items in the selected machine, workspace and project. **Suggestions** is also available under each
 source. **Dismiss** hides that version; **Undo** restores it. A change to the
 title, status or labels can bring the item back. Already linked items don't add
 to the pending count. **Run history → View matches** shows retained match IDs
 and their current local columns. Completed runs show checked, matched, and
 not matched counts; these details are not backfilled for earlier runs.
 
-**Preview** is a separate, manual sample. In either review, **Add to Backlog →
-Confirm add** creates a local task with `remote-*` metadata (see `tasks-md.md`).
+**Preview** is a separate, manual sample. In either review, choose **Backlog**
+or **Next** and confirm to create a local task with `remote-*` metadata (see
+`tasks-md.md`). **Doing + analyze** asks for separate confirmation to add the task
+and start a `swe-2.1` agent to summarize it and suggest next steps, not implement
+it or access the tracker.
 The action checks all columns and refuses to overwrite a concurrent edit.
 A remote file over the safe edit limit must be edited from its project machine.
 **Task Detail → Linked task** shows the source title/status separately from

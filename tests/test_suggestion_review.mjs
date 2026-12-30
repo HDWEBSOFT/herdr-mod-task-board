@@ -5,9 +5,9 @@ import { test } from 'node:test';
 const source = fs.readFileSync(new URL('../mods/task-board/main.js', import.meta.url), 'utf8');
 const slice = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
 const helpers = slice('const SOURCE_ID =', 'const MONDAY_PREVIEW_ERRORS') +
-  slice('function sourceIds(', 'function editSourceHeader(') + slice('function parseTasks(', '// Timestamped audit lines');
+  slice('function clockTime(', '// Tooltips are') + slice('function sourceIds(', 'function editSourceHeader(') + slice('function parseTasks(', '// Timestamped audit lines');
 const { parseTasks, suggestionBacklog, linkedTasks, remoteUrl, suggestionGroups } = new Function('URL', `${helpers}
-return { parseTasks, suggestionBacklog, linkedTasks, remoteUrl, suggestionGroups: ({${slice('  suggestionGroups(projects)', '  inboxView(t)')}}).suggestionGroups };`)(URL);
+return { parseTasks, suggestionBacklog, linkedTasks, remoteUrl, suggestionGroups: ({${slice('  suggestionGroups(projects)', '  openSuggestionSource(project, source, cx)')}}).suggestionGroups };`)(URL);
 const board = 'https://example.monday.com/boards/123';
 const url = `${board}/pulses/42`;
 
@@ -62,13 +62,13 @@ test('opening linked detail only asks the worker for its saved snapshot', () => 
 
 test('import does not write until the specific suggestion is confirmed and the full file still matches', async () => {
   const text = '# Tasks\n\n## Doing\n### Local\n- agent: keep\n';
-  const h = new Function('checking', 'MONDAY_BOARD', 'readTextFile', 'writeTextFile', 'sourceHeader', 'suggestionBacklog', 'parseTasks', 'setShared', 'hc',
+  const h = new Function('checking', 'MONDAY_BOARD', 'readTextFile', 'writeTextFile', 'sourceHeader', 'suggestionBacklog', 'parseTasks', 'setShared', 'exec', 'SUGGESTION_REMOTE_EDIT',
     `return ({${slice('  addSuggestion(s, source, item, cx)', '  refreshLocalLinks(s, cx, sourceId)')}}).addSuggestion;`);
   const edits = [];
   const header = (value) => value.split('## ')[0];
-  const add = h(() => false, /^https:\/\/([^/]+)\/boards\/(\d+)$/, async () => text, async () => {}, header, suggestionBacklog, parseTasks, () => {}, async (args) => {
+  const add = h(() => false, /^https:\/\/([^/]+)\/boards\/(\d+)$/, async () => text, async () => {}, header, suggestionBacklog, parseTasks, () => {}, async (_prog, args) => {
     edits.push(args); return {code: 1};
-  });
+  }, 'script');
   const item = {id: '42', name: 'Remote title'};
   const state = {machine:'mac', path:'/repo/.tasks.md', header:header(text), project:{}, autoFetch:{}, approval: null};
   const remote = {id:'source', values:{source:board}};
@@ -76,12 +76,77 @@ test('import does not write until the specific suggestion is confirmed and the f
   const cx = {notify() {}, spawn: (fn) => { spawned = fn(cx); }};
   add(state, remote, item, cx);
   assert.deepEqual(edits, []);
-  state.approval = item;
+  state.approval = { item, col: 'Doing' };
   add(state, remote, item, cx);
   await spawned;
-  assert.match(edits[0][4], /^--old=# Tasks/);
-  assert.equal(edits[0][4], `--old=${text}`);
-  assert.match(edits[0][5], /- remote-id: 42/);
+  assert.equal(edits[0][6], text);
+  assert.match(edits[0][7], /- remote-id: 42/);
   assert.match(state.error, /Could not safely update/);
   assert.equal(state.linkedSuggestions, undefined);
+});
+
+
+test('confirmed import writes the selected column and analyzes only a new Doing task', async () => {
+  const original = '# Tasks\n\n## Next\n\n### Existing\n';
+  const header = (value) => value.split('## ')[0];
+  const h = new Function('checking', 'MONDAY_BOARD', 'readTextFile', 'writeTextFile', 'sourceHeader', 'suggestionBacklog', 'parseTasks', 'setShared',
+    `return ({${slice('  addSuggestion(s, source, item, cx)', '  refreshLocalLinks(s, cx, sourceId)')}}).addSuggestion;`);
+  for (const col of ['Backlog', 'Next', 'Doing']) {
+    let contents = original, work;
+    const calls = [];
+    const item = { id: '42', name: 'Untrusted tracker title' };
+    const state = {path:'/repo/.tasks.md', header:header(contents), project:{root:'/repo'}, autoFetch:{}, approval:{item,col}};
+    const remote = {id:'source', values:{source:board}};
+    const cx = {notify() {}, spawn: (fn) => { work = fn(cx); }};
+    const add = h(() => false, /^https:\/\/([^/]+)\/boards\/(\d+)$/, async () => contents,
+      async (_path, next, expected) => { assert.equal(expected, contents); contents = next; }, header, suggestionBacklog, parseTasks, () => {});
+    const owner = {spawnTaskAgent: async (...args) => { calls.push(args); return {ok:true}; }};
+    add.call(owner, state, remote, item, cx);
+    await work;
+    const task = linkedTasks(parseTasks(contents)).get(url);
+    assert.equal(task.col, col);
+    assert.equal(Boolean(task.task.meta.started), col === 'Doing');
+    assert.equal(calls.length, col === 'Doing' ? 1 : 0);
+    if (calls.length) {
+      assert.match(calls[0][1], /Do not implement/);
+      assert.doesNotMatch(calls[0][1], /Untrusted tracker title/);
+      assert.equal(calls[0][3], true);
+    }
+    state.approval = {item,col};
+    add.call(owner, state, remote, item, cx);
+    await work;
+    assert.equal(calls.length, col === 'Doing' ? 1 : 0);
+  }
+});
+
+test('Suggestions inbox groups sources by project and opens the selected source', () => {
+  const first = {name: 'Project A', machine: 'mac'};
+  const second = {name: 'Project B'};
+  const source = (id) => ({id, values: {source: board}});
+  const groups = [
+    {project: first, source: source('alpha'), ids: ['1', '2']},
+    {project: first, source: source('beta'), ids: ['3']},
+    {project: second, source: source('gamma'), ids: ['4']},
+  ];
+  const labels = [], actions = [];
+  const widget = () => new Proxy({}, {get: (_target, key) => (...args) => {
+    if (key === 'child' && typeof args[0] === 'string') labels.push(args[0]);
+    if (key === 'when' && args[0]) args[1](proxy);
+    return proxy;
+  }});
+  const proxy = widget();
+  const view = new Function('v_flex', 'h_flex', 'div', 'svg', 'MONDAY_BOARD',
+    `return ({${slice('  inboxView(t)', '  async autoFetchRequest')}}).inboxView;`)(
+    () => proxy, () => proxy, () => proxy, () => proxy, /monday\.com/);
+  const selected = [];
+  const owner = {inboxState: new Map(), suggestionGroups: () => groups,
+    suggestionButton: (_theme, label, action) => {actions.push({label, action}); return proxy;},
+    openSuggestionSource: (...args) => selected.push(args)};
+  view.call(owner, {});
+  assert.equal(labels.filter((label) => label === first.name).length, 1);
+  assert.equal(labels.filter((label) => label === 'Monday').length, 3);
+  assert.ok(labels.includes('4 ready to review · 3 sources'));
+  assert.deepEqual(actions.slice(2).map(({label}) => label), ['Review · 2', 'Review · 1', 'Review · 1']);
+  actions[3].action(null);
+  assert.deepEqual(selected[0], [first, groups[1].source, null]);
 });

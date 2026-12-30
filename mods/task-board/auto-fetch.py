@@ -535,7 +535,7 @@ class Worker:
                         rows.sort(key=lambda row: row['id'] in links)
                         rows = rows[:DETAIL_LIMIT]
                         data.update(suggestions=rows, suggestionsLimited=len(pending_ids(entry)) > len(rows))
-                elif 'reviewAt' in entry:
+                elif 'reviewAt' in entry or entry.get('filters') != digest(config[3]) or config[4]:
                     data.update(matched=None, unmatched=None, suggestions=None)
             result['sources'][entry['key']] = data
         excess = len(json_bytes(result)) + 1 - STATUS_LIMIT
@@ -569,6 +569,9 @@ class Worker:
                 else:
                     if review_current(entry, config):
                         data.update(matched=entry['matched'], ids=pending_ids(entry))
+                    elif 'reviewAt' not in entry and entry.get('success') and entry.get('filters') == digest(config[3]) and not config[4]:
+                        rows = entry.get('suggestions') or []
+                        data['ids'] = [row['id'] for row in rows if row['id'] in entry.get('baseline', {})]
                 sources[entry['key']] = data
         return {'workerVersion': self.worker_version(), 'sources': sources}
 
