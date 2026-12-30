@@ -4197,9 +4197,15 @@ export default class TaskBoard extends View {
     }
     localStorage.removeItem("taskboard.filter");
     let fcDirty = !localStorage.getItem("taskboard.filter2");
-    if (fc.m !== null && !projects.some((x) => machKey(x) === fc.m)) { fc = { ...fc, m: null, s: null, p: null }; fcDirty = true; }
-    if (fc.s && !projects.some((x) => spaceKey(x) === fc.s)) { fc = { ...fc, s: null, p: null }; fcDirty = true; }
-    if (fc.p && !projects.some((x) => projKey(x) === fc.p)) { fc = { ...fc, p: null }; fcDirty = true; }
+    // Stale-filter validation must wait for real scan data: while the snap is
+    // still loading the project list is empty, and validating against it
+    // interpreted every persisted scope as gone — reopening the board wiped
+    // the machine/workspace/project filter from localStorage entirely.
+    if (snap.phase !== "loading") {
+      if (fc.m !== null && !projects.some((x) => machKey(x) === fc.m)) { fc = { ...fc, m: null, s: null, p: null }; fcDirty = true; }
+      if (fc.s && !projects.some((x) => spaceKey(x) === fc.s)) { fc = { ...fc, s: null, p: null }; fcDirty = true; }
+      if (fc.p && !projects.some((x) => projKey(x) === fc.p)) { fc = { ...fc, p: null }; fcDirty = true; }
+    }
     if (fc.pri !== null && !PRIORITY_LEVELS.includes(fc.pri)) { fc = { ...fc, pri: null }; fcDirty = true; }
     if (fc.t && !TYPE_KEYS.includes(fc.t)) { fc = { ...fc, t: null }; fcDirty = true; }
     if (fcDirty) localStorage.setItem("taskboard.filter2", JSON.stringify(fc));
