@@ -1170,7 +1170,7 @@ export default class TaskBoard extends View {
           return div().relative().flex_1().min_w(0).font_medium().text_color(t.foreground)
             .when(Boolean(tooltip), (el) => el.tooltip(wrapTip(tooltip)))
             .child(tt ? `\u3000\u2060\u3000\u2060${text}` : text)
-            .when(Boolean(tt), (el) => el.min_h(18).child(typeTitleBadge(t, tt).absolute().top(2).left_0()));
+            .when(Boolean(tt), (el) => el.min_h(18).child(typeTitleBadge(t, tt).absolute().top(1).left_0()));
         })())
         .child(this.cardCopy(t, task, machine, badge)))
       .when(Boolean(timing), (el) => el.child(timing))
@@ -3855,6 +3855,22 @@ export default class TaskBoard extends View {
       if (c.name === "Blocked") blockedCount += c.tasks.length;
       for (const task of c.tasks) if (this.attentionRank({ task, machine: x.machine }, c.name, now) < 3) needsYou++;
     }
+    const compactOn = Boolean(this.compact);
+    const compactToggle = h_flex().id("compact-toggle").h(24).px(8).rounded(6).flex_none().items_center().gap(5).cursor_pointer()
+      .text_size(11).text_color(compactOn ? t.foreground : t.muted)
+      .border(1).border_color(compactOn ? t.accent : t.border)
+      .when(compactOn, (el) => el.bg(t.selected))
+      .hover((x) => x.bg(t.hover))
+      .tooltip("Compact cards — two rows instead of four: scanning density over detail. Click behavior is unchanged; everything dropped stays one click away in the detail dialog.")
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        this.compact = !this.compact;
+        try { localStorage.setItem("taskboard.compact", this.compact ? "1" : "0"); } catch { }
+        cx.notify();
+      })
+      .child(div().flex_none().text_color(compactOn ? t.accent : t.dim).child(compactOn ? "☑" : "☐"))
+      .child("Compact");
+
     const showTitle = !layoutHasPaneHeader(layout());
     const header = h_flex().h(26).flex_none().items_center().gap(8)
       .when(showTitle, (el) => el.child(div().text_size(15).font_semibold().text_color(t.foreground).child("Tasks")))
@@ -3904,6 +3920,7 @@ export default class TaskBoard extends View {
           .trigger(trigger)
           .content(panel);
       })())
+      .child(compactToggle)
       .child(div().flex_1())
       .child(h_flex().id("newtask-toggle").h(24).px(9).rounded(6).flex_none().items_center().cursor_pointer()
         .text_size(11).font_semibold().text_color(t.accent_foreground).bg(t.accent)
@@ -3984,22 +4001,6 @@ export default class TaskBoard extends View {
       .child(div().flex_none().text_color(showAgents ? t.accent : t.dim).child(showAgents ? "☑" : "☐"))
       .child(`Agents${showAgents && agentLens ? ` · ${agentLens.visible}` : ""}`);
 
-    const compactOn = Boolean(this.compact);
-    const compactToggle = h_flex().id("compact-toggle").h(24).px(8).rounded(6).flex_none().items_center().gap(5).cursor_pointer()
-      .text_size(11).text_color(compactOn ? t.foreground : t.muted)
-      .border(1).border_color(compactOn ? t.accent : t.border)
-      .when(compactOn, (el) => el.bg(t.selected))
-      .hover((x) => x.bg(t.hover))
-      .tooltip("Compact cards — two rows instead of four: scanning density over detail. Click behavior is unchanged; everything dropped stays one click away in the detail dialog.")
-      .on_click((_e, cx) => {
-        cx.stop_propagation();
-        this.compact = !this.compact;
-        try { localStorage.setItem("taskboard.compact", this.compact ? "1" : "0"); } catch { }
-        cx.notify();
-      })
-      .child(div().flex_none().text_color(compactOn ? t.accent : t.dim).child(compactOn ? "☑" : "☐"))
-      .child("Compact");
-
     const filterRow = h_flex().min_h(26).flex_none().items_center().gap(6)
       .child(this.filterDD(t, "m", fc.m === null ? "All machines" : fc.m || "this computer", fc.m !== null, machineItems, (k) => pickCascade("m", k)))
       .child(this.filterDD(t, "s", fc.s ? spaceNames.get(fc.s) ?? "workspace" : "All workspaces", Boolean(fc.s), spaceItems, (k) => pickCascade("s", k)))
@@ -4007,7 +4008,6 @@ export default class TaskBoard extends View {
       .child(priorityControl)
       .child(typeControl)
       .child(agentsToggle)
-      .child(compactToggle)
       .when(fc.m !== null || Boolean(fc.s) || Boolean(fc.p) || fc.pri !== null || Boolean(fc.t), (el) => el.child(h_flex().id("filter-reset").h(24).px(8).rounded(6).flex_none().items_center().cursor_pointer()
         .text_size(11).text_color(t.dim)
         .hover((x) => x.bg(t.hover).text_color(t.foreground))
