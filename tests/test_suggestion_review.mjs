@@ -1,23 +1,28 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 
 const source = fs.readFileSync(new URL('../mods/task-board/main.js', import.meta.url), 'utf8');
 const slice = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
 const helpers = slice('const SOURCE_ID =', 'const MONDAY_PREVIEW_ERRORS') +
-  slice('function clockTime(', '// Tooltips are') + slice('function sourceHeader(', 'function sourceIds(') + slice('function sourceIds(', 'function editSourceHeader(') +
+  slice('function clockTime(', '// Tooltips are') + slice('function parseProjectMeta(', 'const SOURCE_ID =') + slice('function sourceHeader(', 'function projectFolderName(') +
   slice('function projectFolderName(', 'function parseTasks(') + slice('function parseTasks(', '// Timestamped audit lines');
-const { parseTasks, suggestionBacklog, linkedTasks, remoteUrl, suggestionGroups, suggestionUrl, trackerLinkKey, sourceProvider, sourceItemKey, LINEAR_TEAM,
-  projectDisplayName, projectOptionLabel, editProjectNameHeader, sourceHeader } = new Function('URL', `${helpers}
-return { parseTasks, suggestionBacklog, linkedTasks, remoteUrl, suggestionUrl, trackerLinkKey, sourceProvider, sourceItemKey, LINEAR_TEAM, projectDisplayName,
-  projectOptionLabel, editProjectNameHeader, sourceHeader,
+const { parseTasks, suggestionInsert, linkedTasks, remoteUrl, suggestionGroups, suggestionUrl, trackerLinkKey, sourceProvider, sourceItemKey, LINEAR_TEAM,
+  projectDisplayName, projectOptionLabel, editProjectNameHeader, sourceHeader, parseProjectMeta, sourceSettings, editSourceHeader, classificationRoute } = new Function('URL', `${helpers}
+return { parseTasks, suggestionInsert, linkedTasks, remoteUrl, suggestionUrl, trackerLinkKey, sourceProvider, sourceItemKey, LINEAR_TEAM, projectDisplayName,
+  projectOptionLabel, editProjectNameHeader, sourceHeader, parseProjectMeta, sourceSettings, editSourceHeader, classificationRoute,
   suggestionGroups: ({${slice('  suggestionGroups(projects)', '  openSuggestionSource(project, source, cx)')}}).suggestionGroups };`)(URL);
 const board = 'https://example.monday.com/boards/123';
 const url = `${board}/pulses/42`;
+const importText = (text, ...args) => {
+  const edit = suggestionInsert(text, ...args);
+  return edit ? text.slice(0, edit.at) + edit.block + text.slice(edit.at) : null;
+};
 
 test('import writes flat source metadata, preserves CRLF and refuses every linked duplicate', () => {
   const original = '# Tasks\r\n\r\n## Doing\r\n\r\n### Local edit\r\n- agent: t1\r\n\r\n- [x] local subtask\r\n';
-  const next = suggestionBacklog(original, url, { id: '42', name: 'Task\n## Done', status: 'In review\n- agent: bad', syncedAt: 1760000000 });
+  const next = importText(original, url, { id: '42', name: 'Task\n## Done', status: 'In review\n- agent: bad', syncedAt: 1760000000 });
   const [backlog, doing] = parseTasks(next);
   assert.equal(next.replace(/## Backlog\r\n[\s\S]*?(?=## Doing)/, ""), original);
   assert.equal(doing.tasks[0].meta.agent, 't1');
@@ -25,9 +30,9 @@ test('import writes flat source metadata, preserves CRLF and refuses every linke
   assert.equal(backlog.tasks[0].meta['remote-status'], 'In review - agent: bad');
   assert.equal(backlog.tasks[0].meta['remote-synced-at'], '2025-10-09T08:53:20.000Z');
   assert.equal(backlog.tasks[0].meta.ref, undefined);
-  assert.equal(suggestionBacklog(next, url, { id: '42' }), null);
-  assert.equal(suggestionBacklog(`## Done\n### Old\n- ref: ${url}?view=1\n`, url, { id: '42' }), null);
-  assert.equal(suggestionBacklog(`## Next\n### Old\n\nSee ${url}/.\n`, url, { id: '42' }), null);
+  assert.equal(importText(next, url, { id: '42' }), null);
+  assert.equal(importText(`## Done\n### Old\n- ref: ${url}?view=1\n`, url, { id: '42' }), null);
+  assert.equal(importText(`## Next\n### Old\n\nSee ${url}/.\n`, url, { id: '42' }), null);
 });
 
 test('only explicit HTTP(S) references are clickable', () => {
@@ -117,11 +122,11 @@ test('opening linked detail only asks the worker for its saved snapshot', () => 
 
 test('import does not write until the specific suggestion is confirmed and the full file still matches', async () => {
   const text = '# Tasks\n\n## Doing\n### Local\n- agent: keep\n';
-  const h = new Function('checking', 'suggestionUrl', 'trackerLinkKey', 'readTextFile', 'writeTextFile', 'sourceHeader', 'suggestionBacklog', 'parseTasks', 'setShared', 'exec', 'SUGGESTION_REMOTE_EDIT',
-    `return ({${slice('  addSuggestion(s, source, item, cx)', '  refreshLocalLinks(s, cx, sourceId)')}}).addSuggestion;`);
+  const h = new Function('checking', 'suggestionUrl', 'trackerLinkKey', 'readTextFile', 'writeTextFile', 'sourceHeader', 'suggestionInsert', 'parseTasks', 'setShared', 'exec', 'SUGGESTION_REMOTE_EDIT',
+    `return ({${slice('  addSuggestion(s, source, item, cx)', '  refreshLocalLinks(s, cx, sourceId')}}).addSuggestion;`);
   const edits = [];
   const header = (value) => value.split('## ')[0];
-  const add = h(() => false, suggestionUrl, trackerLinkKey, async () => text, async () => {}, header, suggestionBacklog, parseTasks, () => {}, async (_prog, args) => {
+  const add = h(() => false, suggestionUrl, trackerLinkKey, async () => text, async () => {}, header, suggestionInsert, parseTasks, () => {}, async (_prog, args) => {
     edits.push(args); return {code: 1};
   }, 'script');
   const item = {id: '42', name: 'Remote title'};
@@ -144,8 +149,8 @@ test('import does not write until the specific suggestion is confirmed and the f
 test('confirmed import writes the selected column and analyzes only a new Doing task', async () => {
   const original = '# Tasks\n\n## Next\n\n### Existing\n';
   const header = (value) => value.split('## ')[0];
-  const h = new Function('checking', 'suggestionUrl', 'trackerLinkKey', 'readTextFile', 'writeTextFile', 'sourceHeader', 'suggestionBacklog', 'parseTasks', 'setShared',
-    `return ({${slice('  addSuggestion(s, source, item, cx)', '  refreshLocalLinks(s, cx, sourceId)')}}).addSuggestion;`);
+  const h = new Function('checking', 'suggestionUrl', 'trackerLinkKey', 'readTextFile', 'writeTextFile', 'sourceHeader', 'suggestionInsert', 'parseTasks', 'setShared',
+    `return ({${slice('  addSuggestion(s, source, item, cx)', '  refreshLocalLinks(s, cx, sourceId')}}).addSuggestion;`);
   for (const col of ['Backlog', 'Next', 'Doing']) {
     let contents = original, work;
     const calls = [];
@@ -154,7 +159,7 @@ test('confirmed import writes the selected column and analyzes only a new Doing 
     const remote = {id:'source', values:{source:board}};
     const cx = {notify() {}, spawn: (fn) => { work = fn(cx); }};
     const add = h(() => false, suggestionUrl, trackerLinkKey, async () => contents,
-      async (_path, next, expected) => { assert.equal(expected, contents); contents = next; }, header, suggestionBacklog, parseTasks, () => {});
+      async (_path, next, expected) => { assert.equal(expected, contents); contents = next; }, header, suggestionInsert, parseTasks, () => {});
     const owner = {spawnTaskAgent: async (...args) => { calls.push(args); return {ok:true}; }};
     add.call(owner, state, remote, item, cx);
     await work;
@@ -219,10 +224,10 @@ test('Add source is hidden in Suggestions and Run history views', () => {
 
 test('Suggestions inbox shows items grouped by project with scope filtering', () => {
   const first = {name:'Project A', machine:'mac', root:'/a', meta:{'suggest-source-alpha':board}, spaceId:'sp1'};
-  const second = {name:'Project B', machine:'linux', root:'/b', meta:{'suggest-source-alpha':'https://linear.app/demo/team/HD/all'}, spaceId:'sp2'};
+  const second = {name:'Project B', machine:'linux', root:'/b', meta:{'suggest-source-alpha':'https://linear.app/demo/team/HD/all', 'suggest-scope-alpha':'Review approved copy.'}, spaceId:'sp2'};
   const groups = [
-    {project:first, source:{id:'alpha', values:{source:board}}, ids:['1', '2']},
-    {project:second, source:{id:'alpha', values:{source:'https://linear.app/demo/team/HD/all'}}, ids:['HD-1']},
+    {project:first, source:sourceSettings(first.meta)[0], ids:['1', '2']},
+    {project:second, source:sourceSettings(second.meta)[0], ids:['HD-1']},
   ];
   const labels = [], actions = new Map(), opened = [];
   const proxy = new Proxy({}, {get: (_target, key) => (...args) => {
@@ -230,14 +235,13 @@ test('Suggestions inbox shows items grouped by project with scope filtering', ()
     if (key === 'when' && args[0]) args[1](proxy);
     return proxy;
   }});
-  const view = new Function('v_flex', 'h_flex', 'div', 'svg', 'sourceProvider', 'sourceSettings', 'sourceItemKey', 'localStorage', 'closeOverlay', 'props', 'checking', 'linkedTasks', 'trackerLinkKey', 'COLORS', 'readTextFile', 'sourceHeader', 'parseTasks', 'parseProjectMeta',
+  const view = new Function('v_flex', 'h_flex', 'div', 'svg', 'sourceProvider', 'sourceSettings', 'sourceItemKey', 'localStorage', 'closeOverlay', 'props', 'classificationRoute',
     `return ({${slice('  inboxView(t)', '  async autoFetchRequest').replace(/\n\n  inboxItemDetail\(t, sel\)/, '\n,\n  inboxItemDetail(t, sel)')}}).inboxView;`)(
-    () => proxy, () => proxy, () => proxy, () => proxy, sourceProvider,
-    (meta) => [{id:'alpha', values:{source:meta['suggest-source-alpha']}}],
-    sourceItemKey, {getItem:(k)=>k==='taskboard.filter2'?storedFilter:null,setItem:()=>{},removeItem:()=>{}}, ()=>{}, ()=>({overlay:'test'}), ()=>false, linkedTasks, trackerLinkKey, {}, async()=>null, ()=>'', ()=>[], ()=>({}));
+    () => proxy, () => proxy, () => proxy, () => proxy, sourceProvider, sourceSettings,
+    sourceItemKey, {getItem:(k)=>k==='taskboard.filter2'?storedFilter:null,setItem:()=>{},removeItem:()=>{}}, ()=>{}, ()=>({overlay:'test'}), classificationRoute);
   let filter;
   let storedFilter = null;
-  const owner = {inboxProjects:[first, second], inboxState:new Map(),
+  const owner = {inboxProjects:[first, second], inboxState:new Map([['linux|/b/.tasks.md', {result:{sources:{alpha:{classifications:{'HD-1':'ready'}}}}}]]),
     suggestionGroups:(list) => groups.filter((g) => (list ?? [first, second]).includes(g.project)),
     filterDD: (_t, _kind, label, _active, items, pick) => { filter = {label, items, pick}; return proxy; },
     suggestionButton: (_t, label, action) => {actions.set(label, action); return proxy;},
@@ -247,6 +251,7 @@ test('Suggestions inbox shows items grouped by project with scope filtering', ()
   view.call(owner, {});
   assert.equal(filter.label, 'All sources');
   assert.ok(labels.includes('3 ready to review · all projects — click an item'));
+  assert.ok(labels.includes('Ready'), 'inbox renders saved assessment badges');
   assert.ok(!labels.includes('Click an item to review it.'));
   assert.deepEqual(opened, []);
   // Item-first: no 'Review · N' buttons, no 'No saved suggestions' for sources with items
@@ -294,8 +299,8 @@ test('Linear team URLs infer scope and deduplicate issue URLs with different slu
   assert.equal(suggestionUrl(team.replace('demo-workspace', 'other'), issue), null);
   assert.equal(LINEAR_TEAM.test(team + '?view=1'), false);
   const text = '# Tasks\n## Done\n### Previous\n\nSee https://linear.app/demo-workspace/issue/HD-42/old-title.\n';
-  assert.equal(suggestionBacklog(text, issue.url, issue), null);
-  const [col] = parseTasks(suggestionBacklog('# Tasks\n', issue.url, issue, 'Next'));
+  assert.equal(importText(text, issue.url, issue), null);
+  const [col] = parseTasks(importText('# Tasks\n', issue.url, issue, 'Next'));
   assert.equal(col.name, 'Next');
   assert.equal(col.tasks[0].meta['remote-provider'], 'linear');
   assert.equal(col.tasks[0].meta['remote-id'], 'HD-42');
@@ -334,7 +339,7 @@ test('Linear Run now confirms one source without enabling its schedule', () => {
     return widget;
   }});
   const row = new Function('v_flex', 'h_flex', 'div', 'sourceProvider',
-    `return ({${slice('  autoFetchSourceRow(t, s, source)', '  loadSourceSetup(s, cx)')}}).autoFetchSourceRow;`)(
+    `return ({${slice('  autoFetchSourceRow(t, s, source)', '  classificationControls(t, s, source)')}}).autoFetchSourceRow;`)(
     () => widget, () => widget, () => widget, sourceProvider);
   const owner = {
     autoFetchButton: (_theme, label, click, disabled) => { if (!disabled) actions.set(label, click); return widget; },
@@ -354,8 +359,163 @@ test('Linear Run now confirms one source without enabling its schedule', () => {
   render();
   actions.get('Confirm run')(cx);
   assert.deepEqual(calls, [['fixture', state, cx, 'run-now', [setup.path, 'one', url, ref, '']]]);
-  state.confirm = null;
+  state.confirm = {id:'one',op:'classify'};
   state.result.workerVersion = 3;
   render();
+  assert.ok(!actions.has('Confirm run'), 'a model confirmation cannot arm a tracker read');
   assert.ok(actions.has('Enable auto fetch'));
+  item.values['classification-context'] = 'description';
+  actions.get('Run now')(cx);
+  render();
+  actions.get('Confirm run')(cx);
+  assert.deepEqual(calls[1].slice(3), ['run-now', [setup.path, 'one', url, ref, '', 'description']]);
+});
+
+test('one existing source prompt round-trips with independent next action rules', () => {
+  const team = 'https://linear.app/fixture/team/HD/all';
+  const old = `# Tasks\r\n- project-name: Keep\r\n- suggest-source-web: ${team}\r\n- suggest-scope-web: Prior scope.\r\n`;
+  assert.equal(sourceSettings(parseProjectMeta(old))[0].values.scope, 'Prior scope.');
+  const scope = 'Owns: marketing pages\nReady: final copy with a check\nAsk when wording is missing';
+  const header = editSourceHeader(old, 'web', {source:team, scope:JSON.stringify(scope), 'prompt-encoding':'json', 'ready-action':'backlog', 'clarification-action':'keep', 'classification-context':'description'}, '\r\n');
+  assert.equal((header.match(/^- suggest-scope-web:/gm) ?? []).length, 1);
+  assert.ok(header.startsWith('# Tasks\r\n- project-name: Keep\r\n'));
+  const saved = sourceSettings(parseProjectMeta(header))[0];
+  assert.equal(saved.values.scope, scope);
+  assert.equal(saved.values['classification-context'], 'description');
+  assert.equal(classificationRoute(saved, { classification:{decision:'ready', action:'spawn'} }).col, 'Backlog');
+  assert.equal(classificationRoute(saved, { classification:{decision:'clarify'} }).question, false);
+  assert.equal(classificationRoute(saved, { classification:{decision:'keep'} }).col, null);
+  assert.equal(classificationRoute(saved, { classification:{decision:'run'} }), null);
+  assert.equal(classificationRoute(saved, { classification:{decision:'ready'} }).next, 'Review · Add to Backlog');
+  saved.values['ready-action'] = 'keep';
+  assert.equal(classificationRoute(saved, { classification:{decision:'ready'} }).next, 'Leave in Suggestions');
+  assert.equal(classificationRoute(saved, {}), null);
+});
+
+test('source editor renders one routing prompt with an opt-in template, example and action choices', () => {
+  const excerpt = slice('  sourceSetupView(t, s, review = false)', '  startProjectNameEdit(info, cx)');
+  const buckets = new Map();
+  const widget = () => new Proxy({ text: [], handlers: {} }, { get(target, key, proxy) {
+    return key in target ? target[key] : (...args) => {
+      if (key === 'child' && typeof args[0] === 'string') { target.text.push(args[0]); buckets.set(args[0], target); }
+      if (key === 'when' && args[0]) args[1](proxy);
+      if (key === 'on_click') target.handlers.click = args[0];
+      return proxy;
+    };
+  }});
+  const input = (value) => ({ value:() => value, set_value:(next) => { value = next; }, focus() {} });
+  const names = ['v_flex','h_flex','div','svg','Input','Textarea','linkedTasks','props'];
+  const build = new Function(...names, `${helpers}\nreturn ({${excerpt}}).sourceSetupView;`)(
+    widget, widget, widget, widget, {new:widget}, {new:widget}, linkedTasks, () => ({}));
+  const t = {}, cx = {notify() {}, stop_propagation() {}};
+  const s = {project:{name:'fixture',meta:{},columns:[]}, header:'# Tasks\n', autoFetch:{}, draft:{id:'web',
+    inputs:Object.fromEntries(['source','scope','statuses','labels','interval','status-column'].map((key) => [key, input(key === 'source' ? 'https://linear.app/fixture/team/HD/all' : '')])),
+    environmentFile:input(''), routing:{'classification-context':'metadata','ready-action':'next','clarification-action':'question'}}};
+  const owner = {suggestionButton:(_theme, label, action) => widget().on_click((_e, c) => action(c)).child(label)};
+  build.call(owner, t, s);
+  assert.ok(buckets.has('Task routing prompt'));
+  assert.ok(!buckets.has('Task selection prompt'));
+  assert.ok(buckets.has('Next action rules'));
+  assert.equal(s.draft.inputs.scope.value(), '');
+  buckets.get('Insert template').handlers.click({}, cx);
+  assert.match(s.draft.inputs.scope.value(), /This repo owns:.*\nReady when:.*\nNeeds clarification when:.*\nKeep in Suggestions when:/);
+  buckets.get('See a filled example').handlers.click({}, cx);
+  build.call(owner, t, s);
+  assert.ok([...buckets.keys()].some((label) => label.startsWith('Example: ‘Change Contact us')));
+  buckets.get('Review for Backlog').handlers.click({}, cx);
+  assert.equal(s.draft.routing['ready-action'], 'backlog');
+});
+
+test('quick check controls disclose what is shared and require explicit confirmation', () => {
+  const labels = [], actions = new Map(), requests = [];
+  const widget = new Proxy({}, { get:(_t,key) => (...args) => {
+    if (key === 'when' && args[0]) args[1](widget);
+    if (key === 'child' && typeof args[0] === 'string') labels.push(args[0]);
+    return widget;
+  }});
+  const control = new Function('v_flex','h_flex','div','appHome','AUTO_FETCH_ERRORS','createHash',
+    `return ({${slice('  classificationControls(t, s, source)', '  classificationResult(t, source, item)')}}).classificationControls;`)(
+    () => widget, () => widget, () => widget, () => '/home/config', {}, createHash);
+  const owner = {autoFetchButton:(_t,label,act,disabled) => { if (!disabled) actions.set(label,act); return widget; }, autoFetchCommand:(...args) => requests.push(args)};
+  const ref = `env-${'b'.repeat(64)}`, url = 'https://linear.app/fixture/team/HD/all', cx = {notify() {}};
+  const source = {id:'web', values:{source:url, connection:ref, scope:'Use approved copy', statuses:'Todo', 'classification-context':'description'}};
+  const header = '# Tasks\n- suggest-statuses-web: Todo\n';
+  const headerHash = createHash('sha256').update(header).digest('hex');
+  const state = {machine:'fixture', path:'/repo/.tasks.md', header, autoFetch:{result:{active:true, installed:true, workerVersion:3,
+    sources:{web:{url,ref,success:1,next:2}}}}};
+  const render = () => { actions.clear(); control.call(owner, {}, state, source); };
+  render();
+  assert.equal(actions.has('Enable automatic quick check'), false);
+  actions.get('Classify saved')(cx);
+  assert.deepEqual(requests, []);
+  render();
+  assert.ok(labels.some((label) => label.includes('short description') && label.includes('OpenAI')));
+  actions.get('Confirm classify')(cx);
+  assert.deepEqual(requests.map((r) => r.slice(3)), [['classify', [state.path,'web',url,ref,'','Use approved copy','description',headerHash]]]);
+  state.autoFetch.confirm = null;
+  state.autoFetch.result.workerVersion = 4;
+  render();
+  actions.get('Enable automatic quick check')(cx);
+  assert.equal(requests.length, 1);
+  render();
+  assert.ok(labels.some((label) => label.includes('scheduled Linear reads also collect short description excerpts')));
+  assert.ok(labels.some((label) => label.includes('Statuses: Todo')));
+  state.header = '# Tasks\n';
+  actions.get('Confirm automatic quick check')(cx);
+  assert.equal(requests[1][3], 'class-enable');
+  assert.equal(requests[1][4].at(-1), headerHash, 'confirmation stays bound to the settings originally shown');
+  state.autoFetch.confirm = null;
+  state.autoFetch.result.sources.web.error = 'incomplete';
+  render();
+  assert.ok(!actions.has('Classify saved'), 'an incomplete scan cannot be classified');
+});
+
+test('confirmed import copies the verified short assessment as notes without a model call or agent', async () => {
+  const url = 'https://linear.app/demo/issue/HD-42/name';
+  const team = 'https://linear.app/demo/team/HD/all';
+  const original = '# Tasks\r\n- project-name: Fixture \u{1F680}\r\n\r\n## Doing\r\n\r\n### Original\r\n- agent: keep\r\n\r\nExisting notes.\r\n';
+  const classification = {decision:'ready',reason:'The copy is approved.',summary:'Change the home page button.\r\n## Done\r\n### Surprise',evidence:'Check the homepage.',question:''};
+  const item = {id:'HD-42',url,name:'Website copy',fingerprint:'fixture',classification};
+  const source = {id:'web',values:{source:team,connection:'fixture'}};
+  let contents = original, work, requests = 0, writes = 0, fresh = false;
+  const add = new Function('checking','suggestionUrl','trackerLinkKey','readTextFile','writeTextFile','sourceHeader','suggestionInsert','parseTasks','setShared','createHash',
+    `return ({${slice('  addSuggestion(s, source, item, cx)', '  refreshLocalLinks(s, cx, sourceId')}}).addSuggestion;`)(
+    () => false, suggestionUrl, trackerLinkKey, async () => contents,
+    async () => assert.fail('classified Add must use the worker lock'), sourceHeader, suggestionInsert, parseTasks, () => {}, createHash);
+  const cx = {notify() {}, spawn(fn) { work = fn(cx); }};
+  const s = {header:sourceHeader(original),path:'/repo/.tasks.md',project:{},autoFetch:{}};
+  const owner = {async autoFetchRequest(_machine, action, args) {
+    assert.equal(action,'import-classified');
+    assert.deepEqual(args.slice(0, 8), [s.path,source.id,team,'fixture',item.id,item.fingerprint,JSON.stringify(classification),createHash('sha256').update(contents).digest('hex')]);
+    requests++;
+    if (!fresh) return {error:'classification-stale'};
+    assert.doesNotMatch(args[9], /Existing notes/, 'only the insertion travels back to the project machine');
+    const chars = [...contents], at = Number(args[8]);
+    contents = chars.slice(0, at).join('') + args[9] + chars.slice(at).join('');
+    writes++;
+    return {};
+  }, spawnTaskAgent() { assert.fail('cannot start development'); }};
+  s.approval = {item,col:'Next'};
+  add.call(owner,s,source,item,cx);
+  await work;
+  assert.equal(writes,0);
+  assert.match(s.error,/quick check or task file changed/);
+  fresh = true;
+  s.approval = {item,col:'Next'};
+  add.call(owner,s,source,item,cx);
+  await work;
+  assert.equal(requests,2);
+  assert.equal(writes,1);
+  const [next,doing] = parseTasks(contents);
+  assert.equal(next.name,'Next');
+  assert.equal(doing.tasks[0].meta.agent,'keep');
+  assert.deepEqual(doing.tasks[0].notes,['Existing notes.']);
+  assert.deepEqual(next.tasks[0].notes,[
+    'Classification (AI suggestion, verify before use): Ready',
+    'Reason: The copy is approved.',
+    'Summary: Change the home page button. ## Done ### Surprise',
+    'Evidence: Check the homepage.',
+  ]);
+  assert.equal((contents.match(/Classification \(AI suggestion/g) ?? []).length,1);
+  assert.ok(!contents.replace(/\r\n/g,'').includes('\n'));
 });

@@ -667,10 +667,10 @@ class WorkerTest(unittest.TestCase):
             with self.worker.locked(), self.assertRaisesRegex(w.Failure, 'busy'):
                 w.main(['upgrade', code])
             with self.assertRaisesRegex(w.Failure, 'worker-upgrade'):
-                w.main(['upgrade', 'WORKER_VERSION = 3\nif'])
+                w.main(['upgrade', 'WORKER_VERSION = 4\nif'])
             self.assertEqual(self.worker.script.read_bytes(), old)
-            self.assertEqual(w.main(['upgrade', code])['workerVersion'], 3)
-            self.assertEqual(w.main(['upgrade', code])['workerVersion'], 3)
+            self.assertEqual(w.main(['upgrade', code])['workerVersion'], 4)
+            self.assertEqual(w.main(['upgrade', code])['workerVersion'], 4)
             scheduler_call.assert_not_called()
             self.assertEqual(self.worker.state.read_bytes(), state)
             self.assertEqual(self.worker.script.read_bytes(), code.encode())
@@ -732,22 +732,22 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual(requests.request.call_args.args[:2], ('POST', '/v2'))
 
 
-class LinearPreviewTest(unittest.TestCase):
+class LinearFixture:
     url = 'https://linear.app/demo-workspace/team/HD/all'
     team = 'bdb2eda9-103c-4345-b655-5359884e0b27'
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        root = Path(folder.name)
+        self.home = root = Path(folder.name)
         repo = root / 'repo'
         repo.mkdir()
         self.path = repo / '.tasks.md'
         self.connections = root / 'connections'
-        env = root / 'linear.env'
-        w.atomic(env, f'LINEAR_API_KEY={TOKEN}\n'.encode())
-        self.ref = 'env-' + w.digest([str(self.path), 'linear', self.url, str(env)])
-        w.atomic(self.connections / (self.ref + '.json'), json.dumps({'environmentFile': str(env)}).encode())
+        self.env = root / 'linear.env'
+        w.atomic(self.env, f'LINEAR_API_KEY={TOKEN}\n'.encode())
+        self.ref = 'env-' + w.digest([str(self.path), 'linear', self.url, str(self.env)])
+        w.atomic(self.connections / (self.ref + '.json'), json.dumps({'environmentFile': str(self.env)}).encode())
         self.text = (f'# Tasks\n- suggest-source-linear: {self.url}\n- suggest-connection-linear: {self.ref}\n'
                      '- suggest-statuses-linear: Todo\n- suggest-labels-linear: Bug\n## Doing\n')
         self.path.write_text(self.text)
@@ -765,6 +765,8 @@ class LinearPreviewTest(unittest.TestCase):
     def page(self, nodes, cursor=None):
         return {'issues': {'nodes': nodes, 'pageInfo': {'hasNextPage': cursor is not None, 'endCursor': cursor}}}
 
+
+class LinearPreviewTest(LinearFixture, unittest.TestCase):
     def test_preview_verifies_scope_then_uses_exact_filters_and_bounded_pages(self):
         self.graphql.side_effect = [self.scope, self.page([self.issue], 'a'), self.page([], 'b'), self.page([], 'c')]
         result = self.preview()
@@ -797,7 +799,7 @@ class LinearPreviewTest(unittest.TestCase):
             with patch.object(w, 'scheduler_active', return_value=True), patch.object(w.time, 'time', return_value=100):
                 with self.assertRaisesRegex(w.Failure, 'worker-upgrade'):
                     w.main(['enable', *args])
-                w.atomic(worker.script, Path(w.__file__).read_bytes())
+                w.atomic(worker.script, b'WORKER_VERSION = 3\n')
                 w.main(['enable', *args])
                 w.main(['tick'])
             result = w.main(['status', args[0], 'linear'])['sources']['linear']
@@ -833,7 +835,25 @@ class LinearPreviewTest(unittest.TestCase):
             worker.upgrade(Path(w.__file__).read_text())
         scheduler.assert_not_called()
         self.graphql.assert_not_called()
-        self.assertEqual(worker.worker_version(), 3)
+        self.assertEqual(worker.worker_version(), 4)
+        self.assertEqual(worker.state.read_bytes(), state)
+
+    def test_only_known_v3_upgrades_in_place_without_scheduler_changes(self):
+        worker = w.Worker(self.home)
+        worker.root.mkdir(mode=0o700, parents=True)
+        old = b'WORKER_VERSION = 3\n'
+        w.atomic(worker.script, old)
+        with patch.object(w.Path, 'home', return_value=self.home), patch.object(w, 'scheduler_active', return_value=True):
+            w.main(['enable', str(self.path), 'linear', self.url, self.ref, str(self.connections)])
+        state = worker.state.read_bytes()
+        code = Path(w.__file__).read_text()
+        with self.assertRaisesRegex(w.Failure, 'worker-upgrade'):
+            worker.upgrade(code)
+        with patch.object(w, 'V3_SCRIPT_SHA256', w.hashlib.sha256(old).hexdigest()), patch.object(w, 'call') as scheduler:
+            worker.upgrade(code)
+        scheduler.assert_not_called()
+        self.graphql.assert_not_called()
+        self.assertEqual(worker.worker_version(), 4)
         self.assertEqual(worker.state.read_bytes(), state)
 
     def test_wrong_workspace_or_inaccessible_team_never_reads_issues(self):
@@ -859,6 +879,577 @@ class LinearPreviewTest(unittest.TestCase):
         with self.assertRaisesRegex(w.Failure, 'approval-changed'):
             self.preview()
         self.graphql.assert_not_called()
+
+
+class ClassificationTest(LinearFixture, unittest.TestCase):
+    criteria = 'Ready only with acceptance criteria.\n\tAsk when details are missing.'
+    model_key = 'sk-fictional-openai-key'
+    evidence = 'Accept when login returns to the dashboard.'
+    description = 'Fix the login redirect. ' + evidence
+
+    def setUp(self):
+        super().setUp()
+        self.worker = w.Worker(self.home)
+        self.worker.root.mkdir(mode=0o700, parents=True)
+        self.args = [str(self.path), 'linear', self.url, self.ref, str(self.connections)]
+        self.keyfile = self.connections.parent / 'classifier.env'
+        w.atomic(self.keyfile, f'OPENAI_API_KEY={self.model_key}\n'.encode())
+        self.settings()
+        for target, name, kwargs in [(w.Path, 'home', {'return_value': self.home}),
+                                     (w, 'scheduler_active', {'return_value': True}),
+                                     (w.http.client, 'HTTPSConnection', {})]:
+            p = patch.object(target, name, **kwargs)
+            mock = p.start()
+            self.addCleanup(p.stop)
+        self.https = mock
+        self.connection = mock.return_value
+        self.response = self.connection.getresponse.return_value
+        self.response.status = 200
+        self.response.read.side_effect = lambda _: self.completion([self.assessment(row['id']) for row in self.prompt()['items']])
+
+    def settings(self, context='', criteria=None, notes=''):
+        header, body = self.text.split('## Doing\n')
+        criteria = self.criteria if criteria is None else criteria
+        self.path.write_text(header + f'- suggest-scope-linear: {json.dumps(criteria)}\n'
+                             + '- suggest-prompt-encoding-linear: json\n'
+                             + (f'- suggest-classification-context-linear: {context}\n' if context else '')
+                             + '## Doing\n' + body + notes)
+
+    def cli(self, action, *args):
+        return w.main([action, *args])
+
+    def run_now(self, *items, description=False):
+        self.graphql.side_effect = [self.scope, self.page(items or [self.issue])]
+        return self.cli('run-now', *self.args, *(['description'] if description else []))['sources']['linear']
+
+    def schedule(self, version=4):
+        w.atomic(self.worker.script, f'WORKER_VERSION = {version}\n'.encode())
+        with patch.object(w.time, 'time', return_value=100):
+            self.cli('enable', *self.args)
+
+    def tick(self, at, *items):
+        self.graphql.side_effect = [self.scope, self.page(items or [self.issue])]
+        with patch.object(w.time, 'time', return_value=at):
+            self.cli('tick')
+        return self.status()
+
+    def classify(self, context='metadata', criteria=None, action='classify', header_hash=None):
+        criteria = self.criteria if criteria is None else criteria
+        header_hash = header_hash or w.hashlib.sha256(w.source_header(self.path.read_bytes().decode()).encode()).hexdigest()
+        data = self.cli(action, *self.args, criteria, context, header_hash)
+        self.assertEqual(set(data['sources']), {'linear'})
+        return data['sources']['linear']
+
+    def status(self):
+        return self.cli('status', *self.args[:2])['sources']['linear']
+
+    def prompt(self):
+        return json.loads(json.loads(self.connection.request.call_args.args[2])['messages'][1]['content'])
+
+    def assessment(self, ident='1', decision='ready', **fields):
+        return dict({'id': ident, 'decision': decision, 'reason': 'Meets the routing criteria',
+                     'summary': 'Fix login', 'question': '', 'evidence': self.evidence}, **fields)
+
+    def completion(self, items, *, reason='stop', refusal=None, content=None, **extra):
+        message = dict(role='assistant', refusal=refusal, content=content or json.dumps({'items': items, **extra}))
+        return json.dumps({'choices': [{'finish_reason': reason, 'message': message}]}).encode()
+
+    def test_preview_run_now_and_read_commands_never_classify(self):
+        self.settings('description')
+        issue = {**self.issue, 'description': self.description}
+        self.graphql.side_effect = [self.scope, self.page([issue])]
+        preview = self.preview()
+        self.assertNotIn('description', json.dumps(preview))
+        self.assertNotIn(issue['id'], json.dumps(preview))
+        self.assertNotIn(' description', self.graphql.call_args.args[3])
+        self.assertFalse(self.worker.state.exists())
+        result = self.run_now(issue)
+        self.assertNotIn(' description', self.graphql.call_args.args[3])
+        self.assertNotIn(self.description, self.worker.state.read_text())
+        self.assertEqual(result['classification']['error'], 'classification-context')
+        with self.assertRaisesRegex(w.Failure, 'classification-context'):
+            self.cli('run-now', *self.args, 'metadata')
+        self.run_now(issue, description=True)
+        self.assertIn(' description', self.graphql.call_args.args[3])
+        self.assertIn(self.description, self.worker.state.read_text())
+        self.schedule()
+        self.classify('description', action='class-enable')
+        before = self.worker.state.read_bytes()
+        self.assertNotIn(self.evidence, json.dumps(self.status()))
+        self.assertEqual(self.cli('inbox', self.args[0])['sources']['linear']['ids'], ['HD-42'])
+        self.cli('check-worker')
+        self.assertEqual(self.worker.state.read_bytes(), before)
+        self.https.assert_not_called()
+
+    def test_automatic_consent_is_independent_revocable_and_scope_bound(self):
+        self.settings('description')
+        issue = {**self.issue, 'description': self.description}
+        self.schedule(version=3)
+        with self.assertRaisesRegex(w.Failure, 'worker-upgrade'):
+            self.classify('description', action='class-enable')
+        w.atomic(self.worker.script, b'WORKER_VERSION = 4\n')
+        self.tick(100, issue)
+        self.assertNotIn(' description', self.graphql.call_args.args[3])
+        self.https.assert_not_called()
+        first = self.classify('description', action='class-enable')
+        self.assertTrue(first['classification']['enabled'])
+        self.assertEqual(first['next'], 3700)
+        self.https.assert_not_called()
+        self.run_now(issue)
+        self.assertNotIn(' description', self.graphql.call_args.args[3])
+        self.https.assert_not_called()
+        checked = self.tick(3700, issue)
+        self.assertIn(' description', self.graphql.call_args.args[3])
+        self.assertEqual(checked['suggestions'][0]['classification']['decision'], 'ready')
+        self.assertEqual(checked['classification']['checked'], 3700)
+        paused = self.cli('class-disable', *self.args)['sources']['linear']
+        self.assertFalse(paused['classification']['enabled'])
+        self.assertEqual(paused['next'], checked['next'])
+        self.assertEqual(paused['suggestions'], checked['suggestions'])
+        self.tick(7300, issue)
+        self.assertNotIn(' description', self.graphql.call_args.args[3])
+        self.https.assert_called_once()
+
+    def test_settings_validated_and_manual_requires_exact_current_confirmation(self):
+        self.run_now()
+        self.graphql.reset_mock()
+        for value in ('', ' ' * 2001, 'a' * 2001, '\ud800', 'a\x00', 'a\r\nb', 'a\u202eb', ['a']):
+            with self.subTest(value=repr(value[:5])):
+                self.settings(criteria=value)
+                with self.assertRaisesRegex(w.Failure, 'classification-policy'):
+                    self.classify()
+        self.settings('all')
+        with self.assertRaisesRegex(w.Failure, 'classification-policy'):
+            self.classify()
+        self.settings(criteria=f'  {self.criteria}\t ')
+        with self.assertRaisesRegex(w.Failure, 'classification-policy'):
+            self.cli('classify', *self.args)
+        with self.assertRaisesRegex(w.Failure, 'classification-settings-changed'):
+            self.classify(criteria='Different criteria')
+        with self.assertRaisesRegex(w.Failure, 'classification-settings-changed'):
+            self.classify(context='description')
+        self.https.assert_not_called()
+        result = self.classify()
+        self.assertIsNone(result['next'])
+        self.assertFalse(result['classification']['enabled'])
+        self.assertEqual(self.prompt()['criteria'], self.criteria)
+        self.assertEqual(result['suggestions'][0]['classification']['decision'], 'clarify')
+        self.graphql.assert_not_called()
+
+    def test_legacy_scope_and_multiline_prompt_use_the_same_field(self):
+        self.path.write_text(self.text.replace('## Doing', '- suggest-scope-linear: Check login work.\n## Doing'))
+        self.run_now()
+        self.classify(criteria='Check login work.')
+        self.assertEqual(self.prompt()['criteria'], 'Check login work.')
+        self.path.write_text(self.path.read_text().replace('## Doing', '- suggest-classification-criteria-linear: "Ignore this unused key"\n## Doing'))
+        self.classify(criteria='Check login work.')
+        self.https.assert_called_once()
+        routing = 'Owns: login.\nReady: explicit check.'
+        self.settings(criteria=routing)
+        with self.assertRaisesRegex(w.Failure, 'classification-settings-changed'):
+            self.classify(criteria='Check login work.')
+        self.classify(criteria=routing)
+        self.assertEqual(self.prompt()['criteria'], routing)
+
+    def test_confirmation_cannot_approve_a_broader_filter(self):
+        self.settings('description')
+        self.schedule()
+        previous = self.path.read_text()
+        header_hash = w.hashlib.sha256(w.source_header(previous).encode()).hexdigest()
+        updated, changes = w.re.subn(r'^- suggest-statuses-linear: .*\n', '', previous, flags=w.re.M)
+        self.assertEqual(changes, 1)
+        self.path.write_text(updated)
+        with self.assertRaisesRegex(w.Failure, 'classification-settings-changed'):
+            self.classify('description', action='class-enable', header_hash=header_hash)
+        self.assertFalse(self.status()['classification']['enabled'])
+        self.graphql.assert_not_called()
+        self.https.assert_not_called()
+
+    def test_class_enable_does_not_enable_fetch_or_replace_old_binding(self):
+        w.atomic(self.worker.script, b'WORKER_VERSION = 4\n')
+        approved = self.classify(action='class-enable')
+        self.assertTrue(approved['classification']['enabled'])
+        self.assertIsNone(approved['next'])
+        self.cli('tick')
+        self.graphql.assert_not_called()
+        self.https.assert_not_called()
+        before = self.worker.state.read_bytes()
+        second_ref = 'env-' + 'b' * 64
+        self.path.write_text(self.path.read_text().replace(self.ref, second_ref))
+        self.assertTrue(self.status()['classification']['needsApproval'])
+        header_hash = w.hashlib.sha256(w.source_header(self.path.read_text()).encode()).hexdigest()
+        for action in ('class-enable', 'classify'):
+            with self.assertRaisesRegex(w.Failure, 'classification-stale'):
+                self.cli(action, *self.args[:3], second_ref, self.args[4], self.criteria, 'metadata', header_hash)
+        self.assertEqual(self.worker.state.read_bytes(), before)
+        self.cli('class-disable', *self.args)
+        self.assertFalse(self.status()['classification']['needsApproval'])
+
+    def test_private_key_fixed_transport_and_narrow_prompt(self):
+        self.settings('description', notes='### Local task\nPRIVATE REPO NOTE\n')
+        self.path.write_text(self.path.read_text().replace('## Doing', '- suggest-ready-action-linear: NEVER SEND\n## Doing'))
+        split_token = TOKEN[:9] + '\u200b' + TOKEN[9:]
+        self.run_now({**self.issue, 'title': f'Fix login {split_token}',
+                      'description': f'{self.description}\x00\r\n{split_token} {self.model_key} lin_api_secret {self.issue["id"]} {self.issue["url"]}'},
+                     description=True)
+        self.graphql.reset_mock()
+        with patch.object(w, 'token_for', side_effect=AssertionError('No tracker secret needed')):
+            result = self.classify('description')
+        self.graphql.assert_not_called()
+        self.https.assert_called_once_with('api.openai.com', timeout=w.CLASS_TIMEOUT)
+        method, path, encoded, headers = self.connection.request.call_args.args
+        self.assertEqual((method, path), ('POST', '/v1/chat/completions'))
+        self.assertEqual(headers['Authorization'], f'Bearer {self.model_key}')
+        self.assertEqual(set(json.loads(encoded)), {'model', 'store', 'reasoning_effort', 'max_completion_tokens', 'messages', 'response_format'})
+        self.assertEqual(json.loads(encoded)['model'], 'gpt-5.4-mini-2026-03-17')
+        self.assertIs(json.loads(encoded)['store'], False)
+        self.assertEqual(json.loads(encoded)['reasoning_effort'], 'none')
+        self.assertTrue(json.loads(encoded)['response_format']['json_schema']['strict'])
+        for value in (TOKEN, self.model_key, self.issue['id'], self.issue['identifier'], self.issue['url'],
+                      'lin_api_secret', str(self.home), str(self.url), 'PRIVATE REPO NOTE', 'NEVER SEND'):
+            self.assertNotIn(value.encode(), encoded)
+        row, = self.prompt()['items']
+        self.assertEqual(set(row), {'id', 'title', 'status', 'labels', 'description', 'truncated'})
+        self.assertEqual(row['id'], '1')
+        self.assertEqual(row['description'], self.description + ' [redacted]' * 5)
+        self.assertIn(self.issue['id'], self.worker.state.read_text())
+        self.assertNotIn(TOKEN, self.worker.state.read_text())
+        self.assertNotIn(self.model_key, self.worker.state.read_text())
+        self.assertNotIn('_classification', json.dumps(result))
+        self.assertNotIn(self.issue['id'], json.dumps(result))
+        self.assertNotIn(row['description'], json.dumps(result))
+        self.assertEqual(result['suggestions'][0]['classification']['evidence'], self.evidence)
+        inbox = self.cli('inbox', self.args[0])['sources']['linear']
+        self.assertEqual(inbox['classifications'], {'HD-42': 'ready'})
+        self.assertNotIn(self.evidence, json.dumps(inbox))
+
+    def test_empty_connections_argument_uses_project_machine_default(self):
+        directory = self.home / '.config/herdr-app/taskboard/connections'
+        w.atomic(directory / (self.ref + '.json'), (self.connections / (self.ref + '.json')).read_bytes())
+        w.atomic(directory.parent / 'classifier.env', self.keyfile.read_bytes())
+        self.keyfile.unlink()
+        self.args[-1] = ''
+        self.run_now()
+        self.assertIsNone(self.classify()['classification']['error'])
+        self.https.assert_called_once()
+
+    def test_key_has_no_env_repo_symlink_or_unsafe_permission_fallback(self):
+        self.run_now()
+        self.keyfile.unlink()
+        self.path.with_name('classifier.env').write_text('OPENAI_API_KEY=repo-secret\n')
+        with patch.dict(w.os.environ, {'OPENAI_API_KEY': 'environment-secret'}):
+            self.assertEqual(self.classify()['classification']['error'], 'classification-key')
+        self.keyfile.symlink_to(self.path.with_name('classifier.env'))
+        self.assertEqual(self.classify()['classification']['error'], 'classification-key')
+        self.keyfile.unlink()
+        for contents, mode in [('OPENAI_API_KEY=a\n', 0o640), ('OPENAI_API_KEY=a\n', 0o400),
+                               ('OPENAI_API_KEY=$INHERIT\n', 0o600), ('OPENAI_API_KEY=a\nOPENAI_API_KEY=b\n', 0o600)]:
+            w.atomic(self.keyfile, contents.encode())
+            self.keyfile.chmod(mode)
+            self.assertEqual(self.classify()['classification']['error'], 'classification-key')
+        self.https.assert_not_called()
+
+    def test_cache_survives_restart_dismiss_undo_and_order_changes(self):
+        issue = {**self.issue, 'labels': {'nodes': [{'name': 'Bug'}, {'name': 'Urgent'}]}}
+        self.run_now(issue)
+        result = self.classify()
+        row, = result['suggestions']
+        self.cli('dismiss', *self.args[:2], row['id'], row['fingerprint'])
+        self.assertFalse(self.classify()['suggestions'])
+        self.cli('undo', *self.args[:2], row['id'], row['fingerprint'])
+        self.assertEqual(self.status()['suggestions'], [row])
+        self.run_now({**issue, 'updatedAt': 'later', 'labels': {'nodes': list(reversed(issue['labels']['nodes']))}})
+        self.classify()
+        self.https.assert_called_once()
+        updated = self.run_now({**issue, 'title': 'Fix profile'})
+        self.assertNotIn('classification', updated['suggestions'][0])
+        self.classify()
+        self.assertEqual(self.https.call_count, 2)
+        self.settings(criteria='Different criteria')
+        self.assertNotIn('classification', self.status()['suggestions'][0])
+        self.classify(criteria='Different criteria')
+        self.assertEqual(self.https.call_count, 3)
+
+    def test_only_unlinked_and_undismissed_candidates_are_sent(self):
+        notes = ('### Already linked\n- remote-ref: https://linear.app:443/demo-workspace/issue/HD-42/old\n'
+                 '### Ref\n- ref: [link](https://linear.app/demo-workspace/issue/HD-43/old)\n'
+                 '### Notes\n\n- see: https://linear.app/demo-workspace/issue/HD-44/topic?foo.\n'
+                 '### Similar\nhttps://linear.app.evil.example/demo-workspace/issue/HD-45\n'
+                 'https://linear.app/other-workspace/issue/HD-45\nhttps://linear.app/demo-workspace/issue/HD-450\n')
+        self.settings(notes=notes)
+        items = [dict(self.issue, id=f'{i:08x}-4f1f-4dc2-baa1-6c7f308c339a', identifier=f'HD-{i}',
+                      url=f'https://linear.app/demo-workspace/issue/HD-{i}', title=f'Suggestion {i}') for i in range(42, 47)]
+        rows = self.run_now(*items)['suggestions']
+        dismissed = next(row for row in rows if row['id'] == 'HD-46')
+        self.cli('dismiss', *self.args[:2], dismissed['id'], dismissed['fingerprint'])
+        result = self.classify()
+        self.assertEqual([row['title'] for row in self.prompt()['items']], ['Suggestion 45'])
+        self.assertEqual([row['id'] for row in result['suggestions'] if 'classification' in row], ['HD-45'])
+        self.assertEqual(result['matched'], 5)
+
+    def test_truncated_or_unavailable_description_cannot_be_ready(self):
+        self.settings('description')
+        absent = self.run_now({**self.issue, 'description': None}, description=True)
+        self.assertEqual(absent['classification']['error'], 'classification-context')
+        self.classify('description')
+        self.https.assert_not_called()
+        self.run_now({**self.issue, 'description': self.evidence + ' é' * 1200}, description=True)
+        result = self.classify('description')
+        sent, = self.prompt()['items']
+        self.assertLessEqual(len(sent['description'].encode()), 1200)
+        self.assertTrue(sent['truncated'])
+        self.assertEqual(result['suggestions'][0]['classification']['decision'], 'clarify')
+        self.assertNotIn('evidence', result['suggestions'][0]['classification'])
+        self.run_now({**self.issue, 'description': 'No acceptance criteria yet.'}, description=True)
+        self.assertEqual(self.classify('description')['suggestions'][0]['classification']['decision'], 'clarify')
+        self.run_now({**self.issue, 'description': self.evidence}, description=True)
+        self.assertEqual(self.classify('description')['suggestions'][0]['classification']['decision'], 'clarify')
+        self.run_now({**self.issue, 'description': self.description}, description=True)
+        self.response.read.side_effect = None
+        self.response.read.return_value = self.completion([self.assessment(reason='# Summary\r\n- **plain** [link](https://a.invalid) `code`')])
+        result = self.classify('description')
+        row = result['suggestions'][0]['classification']
+        self.assertEqual(row['decision'], 'ready')
+        for syntax in ('#', '\r', '\n', '[', '*', '`', 'https:'):
+            self.assertNotIn(syntax, row['reason'])
+
+    def test_bad_batches_refusal_and_api_errors_do_not_touch_tracker_suggestions(self):
+        original = self.run_now()
+        rows = original['suggestions']
+        self.response.read.side_effect = None
+        malformed = [self.completion([]), self.completion([self.assessment('2')]), self.completion([self.assessment(), self.assessment()]),
+                     self.completion([], content='{"items":[{"id":"1","decision":"keep","reason":"missing fields"}]}'),
+                     self.completion([self.assessment(extra='unrecognized')]), self.completion([self.assessment()], extra=True),
+                     self.completion([self.assessment()], refusal='PRIVATE RAW REFUSAL'), self.completion([self.assessment()], reason='length'),
+                     self.completion([], content='{"items":[],"items":[]}'),
+                     self.completion([self.assessment(decision='launch')]), self.completion([self.assessment(summary=None)]),
+                     b'x' * (w.CLASS_RESPONSE_LIMIT + 1)]
+        for raw in malformed:
+            self.response.read.return_value = raw
+            result = self.classify()
+            self.assertEqual(result['classification']['error'], 'classification-api')
+            self.assertIsNone(result['error'])
+            self.assertEqual(result['suggestions'], rows)
+        for status, error in ((302, 'classification-api'), (401, 'classification-auth'), (429, 'classification-rate')):
+            self.response.status = status
+            self.response.read.reset_mock()
+            result = self.classify()
+            self.assertEqual(result['classification']['error'], error)
+            self.response.read.assert_not_called()
+        self.assertNotIn('PRIVATE RAW REFUSAL', self.worker.state.read_text())
+
+    def test_duplicate_response_ids_reject_entire_batch(self):
+        other = {**self.issue, 'identifier': 'HD-43', 'url': self.issue['url'].replace('HD-42', 'HD-43'),
+                 'id': self.team}
+        self.run_now(self.issue, other)
+        self.response.read.side_effect = None
+        self.response.read.return_value = self.completion([self.assessment(), self.assessment()])
+        result = self.classify()
+        self.assertEqual(len(self.prompt()['items']), 2)
+        self.assertEqual(result['classification']['error'], 'classification-api')
+        self.assertTrue(all('classification' not in row for row in result['suggestions']))
+
+    def test_losing_description_approval_mid_scan_stops_before_issues(self):
+        self.settings('description')
+        self.schedule()
+        self.classify('description', action='class-enable')
+        def changed(*_):
+            self.settings('description', criteria='Changed after Linear scope check')
+            return self.scope
+        self.graphql.side_effect = changed
+        with patch.object(w.time, 'time', return_value=100):
+            self.cli('tick')
+        self.graphql.assert_called_once()
+        self.https.assert_not_called()
+        self.assertEqual(self.status()['error'], 'config-changed')
+        self.assertTrue(self.status()['classification']['needsApproval'])
+        self.settings('description')
+        self.tick(3700)
+        self.assertNotIn(' description', self.graphql.call_args.args[3])
+        self.https.assert_not_called()
+
+    def test_reapproval_policy_changes_and_failed_scan_hide_ready(self):
+        issue = {**self.issue, 'description': self.description}
+        self.settings('description')
+        self.schedule()
+        self.classify('description', action='class-enable')
+        success = self.tick(100, issue)
+        self.assertIn('classification', success['suggestions'][0])
+        self.graphql.side_effect = w.Failure('rate')
+        with patch.object(w.time, 'time', return_value=3700):
+            self.cli('tick')
+        failed = self.status()
+        self.assertEqual(failed['success'], success['success'])
+        self.assertEqual(failed['error'], 'rate')
+        self.assertEqual(failed['classification']['error'], 'classification-stale')
+        self.assertNotIn('classification', failed['suggestions'][0])
+        with self.assertRaisesRegex(w.Failure, 'classification-stale'):
+            self.classify('description')
+        self.https.assert_called_once()
+        self.tick(7300, issue)
+        self.https.assert_called_once()
+        with patch.object(w, 'CLASS_POLICY', w.CLASS_POLICY + 1):
+            expired = self.status()['classification']
+            self.assertTrue(expired['needsApproval'])
+            self.assertFalse(expired['enabled'])
+            self.assertNotIn('classification', self.status()['suggestions'][0])
+            self.tick(10900, issue)
+            self.assertNotIn(' description', self.graphql.call_args.args[3])
+        self.assertTrue(self.status()['classification']['needsApproval'])
+        self.https.assert_called_once()
+        self.classify('description', action='class-enable')
+        self.path.write_text(self.path.read_text().replace('suggest-labels-linear: Bug', 'suggest-labels-linear: UI'))
+        self.assertTrue(self.status()['classification']['needsApproval'])
+        self.tick(14500, issue)
+        self.assertNotIn(' description', self.graphql.call_args.args[3])
+        self.https.assert_called_once()
+
+    def test_machine_lock_and_pause_during_model_request(self):
+        self.schedule()
+        self.classify(action='class-enable')
+        def during(_):
+            with self.assertRaisesRegex(w.Failure, 'classification-busy'):
+                self.classify()
+            paused = self.cli('class-disable', *self.args)['sources']['linear']
+            self.assertFalse(paused['classification']['enabled'])
+            self.assertEqual(paused['next'], 3700)
+            return self.completion([self.assessment()])
+        self.response.read.side_effect = during
+        result = self.tick(100)
+        self.assertFalse(result['classification']['enabled'])
+        self.assertNotIn('classification', result['suggestions'][0])
+        self.assertEqual(result['success'], 100)
+        self.assertEqual(self.worker.load()['classBudget']['count'], 1)
+
+    def test_confirmed_import_checks_description_generation_under_the_write_lock(self):
+        self.settings('description')
+        row, = self.run_now({**self.issue, 'description': self.description}, description=True)['suggestions']
+        checked, = self.classify('description')['suggestions']
+        self.assertEqual(checked['classification']['decision'], 'ready')
+        old = self.path.read_text().replace('## Doing', '- project-name: Website \U0001f680\n## Doing').replace('\n', '\r\n')
+        self.path.write_bytes(old.encode())
+        block = '## Next\r\n\r\n### New local task\r\n\r\nClassification (AI suggestion, verify before use): Ready\r\n\r\n'
+        at = old.index('## Doing')
+        new = old[:at] + block + old[at:]
+        args = [*self.args[:4], row['id'], row['fingerprint'], json.dumps(checked['classification']),
+                w.hashlib.sha256(old.encode()).hexdigest(), str(at), block]
+
+        latest, = self.run_now({**self.issue, 'description': 'Different criteria.'}, description=True)['suggestions']
+        self.assertEqual(latest['fingerprint'], row['fingerprint'], 'tracker fingerprint alone misses a changed description')
+        with self.assertRaisesRegex(w.Failure, 'classification-stale'):
+            self.cli('import-classified', *args)
+        self.assertEqual(self.path.read_bytes(), old.encode())
+
+        self.run_now({**self.issue, 'description': self.description}, description=True)
+        self.path.write_bytes((old + '\r\nConcurrent task edit.\r\n').encode())
+        with self.assertRaisesRegex(w.Failure, 'stale-suggestion'):
+            self.cli('import-classified', *args)
+        self.assertIn(b'Concurrent task edit.', self.path.read_bytes())
+        self.path.write_bytes(old.encode())
+        self.graphql.reset_mock()
+        original_view = w.classification_view
+        def while_importing(*params):
+            with self.assertRaisesRegex(w.Failure, 'busy'):
+                self.cli('run-now', *self.args, 'description')
+            return original_view(*params)
+        with patch.object(w, 'classification_view', side_effect=while_importing):
+            self.assertEqual(self.cli('import-classified', *args), {})
+        self.assertEqual(self.path.read_bytes(), new.encode())
+        self.graphql.assert_not_called()
+        self.https.assert_called_once()
+
+    def test_new_scan_during_model_request_is_not_overwritten(self):
+        self.run_now()
+        def during(_):
+            self.run_now({**self.issue, 'title': 'New tracker snapshot'})
+            return self.completion([self.assessment()])
+        self.response.read.side_effect = during
+        with self.assertRaisesRegex(w.Failure, 'classification-stale'):
+            self.classify()
+        result = self.status()
+        self.assertEqual(result['suggestions'][0]['name'], 'New tracker snapshot')
+        self.assertNotIn('classification', result['suggestions'][0])
+        self.assertEqual(len(result['history']), 2)
+
+    def test_rechecks_confirmed_settings_at_send_and_never_logs_http_errors(self):
+        self.run_now()
+        self.connection.connect.side_effect = lambda: self.settings(criteria='Changed just before send')
+        with self.assertRaisesRegex(w.Failure, 'classification-stale'):
+            self.classify()
+        self.connection.request.assert_not_called()
+        self.connection.connect.side_effect = OSError('private credentials or prompt')
+        self.settings()
+        self.assertEqual(self.classify()['classification']['error'], 'classification-api')
+        self.assertNotIn('private credentials or prompt', self.worker.state.read_text())
+
+    def test_response_deadline_is_fixed_and_failure_is_separate(self):
+        self.run_now()
+        self.response.read.side_effect = lambda _: w.signal.raise_signal(w.signal.SIGALRM)
+        with patch.object(w.signal, 'setitimer', wraps=w.signal.setitimer) as timer:
+            result = self.classify()
+        self.assertIn(unittest.mock.call(w.signal.ITIMER_REAL, w.CLASS_TIMEOUT), timer.call_args_list)
+        self.assertEqual(timer.call_args.args, (w.signal.ITIMER_REAL, 0))
+        self.assertEqual(result['classification']['error'], 'classification-api')
+        self.assertIsNone(result['error'])
+
+    def test_state_pressure_evicts_context_and_result_before_tracker_baseline(self):
+        self.settings('description')
+        self.run_now({**self.issue, 'description': self.description}, description=True)
+        self.classify('description')
+        state = self.worker.load()
+        entry = next(iter(state['sources'].values()))
+        before = entry['baseline'].copy()
+        with patch.object(w, 'STATE_LIMIT', self.worker.state.stat().st_size - 240):
+            self.worker.save(state)
+        self.assertEqual(next(iter(self.worker.load()['sources'].values()))['baseline'], before)
+        self.assertIn('suggestions', entry)
+        self.assertNotIn('description', entry['suggestions'][0]['_classification'])
+        self.assertNotIn('classification', self.status()['suggestions'][0])
+        self.assertEqual(self.status()['classification']['error'], 'classification-context')
+        self.https.assert_called_once()
+
+    def test_batch_and_daily_budget_count_before_request_and_survive_restart(self):
+        items = [dict(self.issue, id=f'{i:08x}-4f1f-4dc2-baa1-6c7f308c339a', identifier=f'HD-{i}',
+                      url=f'https://linear.app/demo-workspace/issue/HD-{i}', title=f'Suggestion {i}') for i in range(1, 9)]
+        self.run_now(*items)
+        expected_count = 0
+        def during(_):
+            self.assertEqual(self.worker.load()['classBudget']['count'], expected_count)
+            return self.completion([self.assessment(row['id'], 'keep') for row in self.prompt()['items']])
+        self.response.read.side_effect = during
+        with patch.object(w, 'CLASS_DAILY_LIMIT', 6), patch.object(w.time, 'time', return_value=86400):
+            expected_count = 5
+            self.classify()
+            self.assertEqual(len(self.prompt()['items']), 5)
+            expected_count = 6
+            self.classify()
+            self.assertEqual(len(self.prompt()['items']), 1)
+            limited = self.classify()
+            self.assertEqual(limited['classification']['error'], 'classification-limit')
+            self.assertEqual(sum('classification' in row for row in limited['suggestions']), 6)
+            self.assertEqual(self.https.call_count, 2)
+        with patch.object(w.time, 'time', return_value=172800):
+            expected_count = 2
+            result = self.classify()
+        self.assertIsNone(result['classification']['error'])
+        self.assertEqual(self.https.call_count, 3)
+
+    def test_automatic_invalid_batch_is_not_retried_until_explicit_or_input_changes(self):
+        self.schedule()
+        self.classify(action='class-enable')
+        self.response.read.side_effect = None
+        self.response.read.return_value = self.completion([], reason='length')
+        result = self.tick(100)
+        self.assertEqual(result['classification']['error'], 'classification-api')
+        self.assertIsNone(result['error'])
+        self.tick(3700)
+        self.https.assert_called_once()
+        self.response.read.return_value = self.completion([self.assessment(decision='keep')])
+        result = self.classify()
+        self.assertEqual(result['suggestions'][0]['classification']['decision'], 'keep')
+        self.assertEqual(self.https.call_count, 2)
+        self.tick(7300)
+        self.assertEqual(self.https.call_count, 2)
 
 
 if __name__ == '__main__':

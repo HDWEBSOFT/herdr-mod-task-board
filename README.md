@@ -154,10 +154,10 @@ sources, or its configured source count to manage them.
 The editor shows the machine and exact `.tasks.md` path before you save.
 Add, edit, or remove each source by its ID. Enter a clean HTTPS project URL,
 optional status/label filters, and a scan interval (default: one hour).
-**Task selection prompt** (formerly **Scope**) is the only multiline field:
-a few lines saying which tasks to suggest for this repo and which to skip
-are enough. **Environment file**, just below the URL, accepts an optional
-absolute path on the project machine. Use a private file outside the repo;
+**Task routing prompt** is the existing **Task selection prompt** (formerly
+**Scope**), now with a template, a filled example and routing guidance. There
+is one prompt per source. **Environment file**, just below the URL, accepts
+an optional absolute path on the project machine. Use a private file outside the repo;
 enter the path, not the token.
 
 The settings live above the first column in the selected project's `.tasks.md`:
@@ -202,7 +202,7 @@ It compares exact names against status columns and tags/dropdowns: any of the
 saved statuses and any of the saved labels match when both filters are set.
 It marks an item **Already linked** if that Monday item link is in `ref:` or
 notes in the local task file. A sample with no matches may not cover the whole
-board. The task selection prompt is shown for manual review, not sent to AI.
+board. Monday's routing prompt is for manual review only.
 
 The board ID is the only project value sent to Monday. The connector sends
 the token directly to Monday in the authorization header, not through Herdr.
@@ -258,10 +258,11 @@ requires worker v3; for existing installations use **Update worker** first.
 Use **Pause** to revoke approval for one source, or **Uninstall** to remove
 that machine's worker and revoke its approvals. A deleted source or changed
 board/connection will not be read; confirm again after updating the source.
-Auto fetch never creates tasks, changes status, posts comments, sends data to
-AI, or starts agents. The worker does not write `.tasks.md`. It keeps counts,
-item fingerprints and up to 50 candidate IDs and titles on the project machine;
-run history contains no titles or tokens.
+Auto fetch never creates tasks, changes tracker status, posts comments or
+starts agents. It does not send data to a model unless you separately approve
+automatic quick check. Scanning and classifying do not write `.tasks.md`.
+The worker keeps counts and fingerprints on the project machine and shows up
+to 50 saved candidate IDs and titles. Run history contains no titles or tokens.
 
 Use **Suggestions**, next to **New task** in the board header, to open the
 review inbox. It lists pending items grouped by project — you see titles
@@ -275,6 +276,60 @@ title, status or labels can bring the item back. Already linked items don't add
 to the pending count. **Run history → View matches** shows retained match IDs
 and their current local columns. Completed runs show checked, matched, and
 not matched counts; these details are not backfilled for earlier runs.
+
+### Linear quick check and next actions (opt-in)
+
+Open **Setup → Sources → your project → Edit** and find **Classification &
+next action**. Use **Task routing prompt** to say (1) what this repo owns,
+(2) what makes a task **Ready**, (3) what is missing when it **Needs
+clarification**, and (4) what should **Keep in Suggestions**. Give one concrete
+example. Use **Insert template** for a blank field or **See a filled example**
+for guidance. Keep coding and test instructions in your repo, not this field.
+An existing prompt stays editable. Saving it does not approve any model calls.
+
+Choose **Next action rules** to recommend Next, Backlog or keeping a Ready
+item, and to show or hide the clarification question. Opening a suggestion
+shows its classification, reason and next action. Recommendations never
+change a column until you confirm Add. There is no automatic development.
+
+For this first version, the worker calls OpenAI's GPT-5.4 mini directly from
+that project machine, without agent tools. Place one literal
+`OPENAI_API_KEY` entry in the private `taskboard/classifier.env` file (owned by
+your account, mode `600`), next to the `connections` directory under the Herdr
+config home on that machine. Keep it outside the repo. Do not paste the key
+into TaskBoard or add it to the tracker environment file. Use a project key
+and check your organization's data and spending policy before approving.
+
+1. Save the prompt and choose **Model context**. The default sends title,
+   status and labels, with an ID used only within that request. Description
+   context adds at most 1,200 bytes of the issue description. Only an untruncated
+   description with verifiable evidence can support a Ready recommendation.
+2. **Run now** saves the current matches (and description excerpts only when
+   selected and disclosed). It never calls the model. Then **Classify saved →
+   Confirm classify** explicitly permits one quick check of the saved results.
+   It does not fetch Linear again. **Preview**, **Refresh** and opening the
+   inbox never call the model.
+3. To classify after successful scheduled scans, **Update worker** to v4 in
+   Setup → Automation, enable Auto fetch if needed, and separately choose
+   **Enable automatic quick check** for that source. This also permits scheduled
+   reads of short descriptions if selected. Confirmations apply only to the
+   source settings shown. Changing the prompt, filters, or shared data scope
+   asks for new approval. **Pause quick check** leaves the
+   read schedule in place. **Pause** for Auto fetch stops future scheduled reads.
+
+A quick check only sends a bounded batch of new or meaningfully changed,
+unlinked, undismissed items, up to five per check and 30 per machine per UTC
+day. The worker caches decisions, including Keep and Needs clarification,
+with the issue, input and prompt version. Unchanged items reuse the cache
+across restarts while the assessment is retained. Incomplete scans do not
+produce new assessments, and model failures do not remove Suggestions. No
+tracker key, repo files or local task notes go to the model. The request sets
+`store: false` to opt out of storage for later retrieval; review the provider's
+API data policy separately. The cache is
+local and bounded. The confirmed Add of a classified item checks the saved
+assessment and the task file again on the project machine before writing. The
+short assessment goes into the task body as context, not instructions or
+permission. Nothing is written to Linear.
 
 **Preview** is a separate, manual sample. In either review, choose **Backlog**
 or **Next** and confirm to create a local task with `remote-*` metadata (see

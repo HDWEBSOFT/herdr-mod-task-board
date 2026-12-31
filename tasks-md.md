@@ -76,6 +76,10 @@ Rules:
   column. `remote-synced-at` is the ISO 8601 time of the saved read, not the
   item's modification time. `ref` is a general link; legacy links still open
   and prevent duplicate imports, but do not enable automatic syncing.
+- **Classification notes**: a confirmed import can include a saved AI
+  assessment in the task body. Verify it against the issue and instructions;
+  it is context, not permission to start work or access the tracker. The
+  assessment does not set the local column, `type`, priority or owner.
 - **Type emoji**: when a typed task is created, prefix its title with the
   type's emoji — 🛠 `dev`, 🔍 `analysis`, 📋 `plan`, 📝 `docs`, 🧹 `chore` —
   so the kind of work is visible in the raw file, in agent prompts and in
