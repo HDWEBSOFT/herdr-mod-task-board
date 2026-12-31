@@ -3994,17 +3994,28 @@ export default class TaskBoard extends View {
   }
 
   inboxView(t) {
-    const options = this.inboxProjects.flatMap((project) => sourceSettings(project.meta ?? {}).map((source) => {
+    const projects = this.inboxProjects ?? [];
+    const fc = { m: null, s: null, p: null };
+    try { Object.assign(fc, JSON.parse(localStorage.getItem("taskboard.filter2") ?? "{}")); } catch { }
+    const inScope = (x) => {
+      if (fc.m !== null && (x.machine ?? "") !== fc.m) return false;
+      if (fc.s && `${x.machine ?? ""}|${x.spaceId ?? ""}` !== fc.s) return false;
+      if (fc.p && `${x.machine ?? ""}|${x.root}` !== fc.p) return false;
+      return true;
+    };
+    const visibleProjects = projects.filter(inScope);
+    const options = visibleProjects.flatMap((project) => sourceSettings(project.meta ?? {}).map((source) => {
       const key = JSON.stringify([project.machine ?? null, project.root, source.id]);
-      const provider = sourceProvider(source.values.source);
+      const provider = sourceProvider(source.values?.source ?? "");
       return { key, project, source, provider };
     }));
-    const selected = options.find((option) => option.key === this.inboxSource);
-    const groups = this.suggestionGroups(this.inboxProjects);
+    const groups = this.suggestionGroups(visibleProjects);
     const total = groups.reduce((sum, group) => sum + group.ids.length, 0);
     const states = [...this.inboxState.values()];
     const loading = states.some((state) => state.pending);
     const count = ({project, source}) => groups.find((group) => group.project === project && group.source.id === source.id)?.ids.length ?? 0;
+    const scopeLabel = fc.p ? "project scope" : fc.s ? "workspace scope" : fc.m !== null ? "machine scope" : "all projects";
+    const selected = options.find((option) => option.key === this.inboxSource);
     const pick = (key, cx) => {
       this.inboxSource = key;
       this.sourceSetup = null;
@@ -4013,16 +4024,20 @@ export default class TaskBoard extends View {
       cx.notify();
     };
     const message = (text) => div().text_size(11).text_color(t.muted).child(text);
+    const selectedItem = this.inboxSelected;
+    const detailView = selectedItem ? this.inboxItemDetail(t, selectedItem) : null;
     const rows = new Map();
-    for (const option of options) {
-      if (!rows.has(option.project)) rows.set(option.project, []);
-      rows.get(option.project).push(option);
+    for (const group of groups) {
+      if (!rows.has(group.project)) rows.set(group.project, []);
+      for (const id of group.ids) {
+        rows.get(group.project).push({ group, id, url: sourceItemKey(group.source?.values?.source ?? "", id) });
+      }
     }
     return v_flex().size_full().gap(10).p(16).rounded(10).bg(t.background).border(1).border_color(t.border).track_focus(this.handle)
       .child(h_flex().flex_none().gap(8).items_center().flex_wrap()
         .child(v_flex().flex_1().min_w(0).gap(3)
           .child(div().text_size(16).font_semibold().text_color(t.foreground).child("Review suggestions"))
-          .child(message(`${total} ready to review · ${options.length} configured sources`)))
+          .child(message(`${total} ready to review · ${scopeLabel}`)))
         .child(this.filterDD(t, "review-source", selected ? `${selected.provider} · ${selected.source.id} · ${selected.project.name}` : "All sources", Boolean(selected), [
           { key: null, label: "All sources", on: !selected },
           ...options.map((option) => ({ key: option.key, on: selected === option,
@@ -4032,28 +4047,114 @@ export default class TaskBoard extends View {
         .child(this.suggestionButton(t, "Refresh", (cx) => this.refreshInbox(cx), { disabled: loading }))
         .child(this.suggestionButton(t, "Close", () => closeOverlay(props().overlay))))
       .child(selected && this.sourceSetup ? this.sourceSetupView(t, this.sourceSetup, true)
+        : detailView ? detailView
         : v_flex().flex_1().min_h(0).gap(8).overflow_y_scrollbar().mode("hover")
           .when(Boolean(selected && !selected.provider), (el) => el.child(message("This tracker is not supported yet.")))
           .when(!selected, (el) => el
             .when(loading || !options.length, (body) => body.child(message(loading ? "Loading saved suggestions…" : "No sources configured.")))
-            .children([...rows].map(([project, entries]) => v_flex().flex_none().gap(5).p(8).rounded(6).bg(t.raised)
+            .when(!loading && options.length && total === 0, (body) => body.child(message("No pending suggestions in the current scope.")))
+            .when(!loading && total > 0, (body) => body.child(message("Click an item to review it.")))
+            .children([...rows].map(([project, items]) => v_flex().flex_none().gap(5).p(8).rounded(6).bg(t.raised)
               .child(h_flex().gap(6).items_center()
                 .child(svg("mods/task-board/icon-project.svg").size(12).flex_none().text_color(t.working))
                 .child(div().flex_1().min_w(0).truncate().text_size(12).font_semibold().child(project.name))
                 .child(svg("mods/task-board/icon-machine.svg").size(12).flex_none().text_color(t.accent))
                 .child(message(project.machine || "This computer")))
-              .children(entries.map((option) => {
-                const n = count(option);
-                const state = this.inboxState.get(`${project.machine ?? ""}|${project.root}/.tasks.md`);
-                const entry = state?.result?.sources?.[option.source.id];
-                const status = !option.provider ? "Unsupported" :
-                  state?.pending ? "Loading…" : state?.error || (entry && entry.ids == null) ? "Unavailable" : n ? `${n} pending` : "No saved suggestions";
-                return h_flex().gap(8).p(6).rounded(5).items_center().bg(t.canvas)
-                  .child(message(option.provider ?? "Tracker"))
-                  .child(div().flex_1().min_w(0).truncate().text_size(12).child(option.source.id))
-                  .child(message(status))
-                  .child(this.suggestionButton(t, n ? `Review · ${n}` : "View source", (cx) => pick(option.key, cx), { tone: n ? "idle" : null }));
+              .children(items.slice(0, 10).map(({ group, id, url }) => {
+                const provider = sourceProvider(group.source?.values?.source ?? "");
+                const n = count(group);
+                const entry = this.inboxState.get(`${project.machine ?? ""}|${project.root}/.tasks.md`);
+                const itemData = entry?.result?.sources?.[group.source.id]?.suggestions?.find((row) => row.id === id);
+                const title = itemData?.name ?? `Tracker item ${id}`;
+                const status = itemData?.status ?? null;
+                return h_flex().gap(8).p(6).rounded(5).items_center().bg(t.canvas).cursor_pointer()
+                  .hover((x) => x.bg(t.hover))
+                  .on_click((e, cx) => {
+                    cx.stop_propagation();
+                    this.inboxSelected = { project, source: group.source, id, item: itemData, url };
+                    this.inboxDetailState = null;
+                    // Pre-load the task file so the detail view can check links and confirm imports.
+                    const path = `${project.root}/.tasks.md`;
+                    const machine = project.machine ?? null;
+                    cx.spawn(async (cx) => {
+                      try {
+                        const text = await readTextFile(path, { on: machine });
+                        if (text == null) return;
+                        const header = sourceHeader(text);
+                        const meta = parseProjectMeta(header);
+                        if (this.inboxSelected?.id === id) {
+                          this.inboxDetailState = { busy: false, approval: null, header, error: null, notice: null,
+                            machine, path, project: { ...project, columns: parseTasks(text), meta }, suggestions: group.source, autoFetch: {} };
+                          cx.notify();
+                        }
+                      } catch { /* detail view shows what it can from inbox data */ }
+                    });
+                    cx.notify();
+                  })
+                  .child(message(provider ?? "Tracker"))
+                  .child(div().flex_1().min_w(0).truncate().text_size(12).child(title))
+                  .when(Boolean(status), (el) => el.child(div().px(5).py(1).rounded(3).bg(t.selected).text_size(10).text_color(t.foreground).child(status)))
+                  .child(message(`${n} pending`));
               }))))));
+  }
+
+  inboxItemDetail(t, sel) {
+    const { project, source, id, item, url } = sel;
+    const provider = sourceProvider(source.values?.source ?? "");
+    const title = item?.name ?? `Tracker item ${id}`;
+    const status = item?.status ?? null;
+    const machine = project.machine || "This computer";
+    const path = `${project.root}/.tasks.md`;
+    const links = linkedTasks(project.columns);
+    const link = url ? links.get(trackerLinkKey(url)) : null;
+    const alreadyLinked = Boolean(link);
+    const canAdd = !alreadyLinked && url && item?.fingerprint;
+    const s = this.inboxDetailState ??= { busy: false, approval: null, header: null, error: null, notice: null, dismissed: null,
+      machine: project.machine ?? null, path, project, suggestions: source, autoFetch: {} };
+    return v_flex().flex_1().min_h(0).gap(8).overflow_y_scrollbar().mode("hover")
+      .child(h_flex().gap(8).items_center()
+        .child(this.suggestionButton(t, "← Back", (cx) => { this.inboxSelected = null; this.inboxDetailState = null; cx.notify(); }))
+        .child(div().flex_1().min_w(0).truncate().text_size(15).font_semibold().text_color(t.foreground).child(title)))
+      .child(v_flex().gap(8).p(10).rounded(8).border(1).border_color(t.border).bg(t.canvas)
+        .child(h_flex().gap(6).items_center()
+          .child(div().px(6).py(2).rounded(4).bg(t.selected).text_size(10).text_color(t.foreground).child(provider ?? "Tracker"))
+          .child(div().px(6).py(2).rounded(4).bg(t.selected).text_size(10).text_color(t.foreground).child(source.id))
+          .when(Boolean(status), (el) => el.child(div().px(6).py(2).rounded(4).bg(t.selected).text_size(10).text_color(t.foreground).child(status))))
+        .child(div().text_size(11).text_color(t.muted).child(`${project.name} · ${machine}`))
+        .child(div().text_size(11).text_color(t.dim).child(path)))
+      .when(Boolean(url), (el) => el.child(this.suggestionButton(t, `Open in ${provider ?? "tracker"}`, (cx) => cx.open_url(url))))
+      .child(div().text_size(11).text_color(t.muted).child("Choose a local column. Nothing is added before you confirm."))
+      .when(alreadyLinked, (el) => el.child(div().text_color(t.muted).child(`Already linked to ${link?.col ?? "a task"}`)))
+      .when(!alreadyLinked && !canAdd && !s.header, (el) => el.child(div().text_color(t.dim).child("Loading project file…")))
+      .when(!alreadyLinked && !canAdd && s.header, (el) => el.child(div().text_color(t.dim).child("Waiting for scan details to confirm…")))
+      .when(!alreadyLinked && canAdd, (el) => el.child(v_flex().gap(6)
+        .child(div().text_size(11).font_semibold().text_color(t.foreground).child("Add to local board"))
+        .child(h_flex().gap(6).flex_wrap()
+          .children(["Backlog", "Next", "Doing"].map((col) =>
+            this.suggestionButton(t, col === "Doing" ? "Doing + analyze" : `Add to ${col}`, (cx) => { s.approval = { item, col }; cx.notify(); },
+              { tone: COLORS[col], disabled: s.busy || !s.header }))))))
+      .when(Boolean(s.approval), (el) => el.child(h_flex().gap(6).items_center().flex_wrap()
+        .child(div().text_size(11).text_color(t.muted).child(`Add to ${s.approval.col}? The tracker will not change.`))
+        .child(this.suggestionButton(t, s.approval.col === "Doing" ? "Confirm add & analyze" : "Confirm add",
+          (cx) => {
+            if (checking() || s.busy || !s.header) return;
+            this.addSuggestion(s, source, item, cx);
+            if (!s.error) { this.inboxSelected = null; this.inboxDetailState = null; }
+            cx.notify();
+          }, { primary: true, disabled: s.busy }))
+        .child(this.suggestionButton(t, "Cancel", (cx) => { s.approval = null; cx.notify(); }))))
+      .when(Boolean(item?.fingerprint && url && !alreadyLinked), (el) => el.child(this.suggestionButton(t, "Dismiss", (cx) => {
+        if (checking() || s.busy) return;
+        this.reviewDecision(s, source, item, "dismiss", cx);
+      }, { disabled: s.busy || !s.header })))
+      .when(Boolean(s.dismissed), (el) => el.child(h_flex().gap(8).items_center()
+        .child(div().text_color(t.muted).child("Suggestion dismissed."))
+        .child(this.suggestionButton(t, "Undo", (cx) => {
+          if (checking() || s.busy) return;
+          this.reviewDecision(s, s.dismissed.source, s.dismissed.item, "undo", cx);
+        }, { disabled: s.busy }))))
+      .when(Boolean(s.error), (el) => el.child(div().text_color(t.blocked).child(s.error)))
+      .when(Boolean(s.notice), (el) => el.child(div().text_color(t.muted).child(s.notice)));
   }
 
   async autoFetchRequest(machine, action, params) {
@@ -5054,6 +5155,12 @@ export default class TaskBoard extends View {
     if (fc.pri !== null && !PRIORITY_LEVELS.includes(fc.pri)) { fc = { ...fc, pri: null }; fcDirty = true; }
     if (fc.t && !TYPE_KEYS.includes(fc.t)) { fc = { ...fc, t: null }; fcDirty = true; }
     if (fcDirty) localStorage.setItem("taskboard.filter2", JSON.stringify(fc));
+    const scopeProjects = (list) => (list ?? []).filter((x) => {
+      if (fc.m !== null && machKey(x) !== fc.m) return false;
+      if (fc.s && spaceKey(x) !== fc.s) return false;
+      if (fc.p && projKey(x) !== fc.p) return false;
+      return true;
+    });
     const pickCascade = (kind, key) => {
       if (kind === "m") fc = { ...fc, m: key, s: null, p: null };
       else if (kind === "s") fc = { ...fc, s: key, p: null };
@@ -5113,7 +5220,7 @@ export default class TaskBoard extends View {
       .child("Compact");
 
     const curProj = fc.p ? projects.find((x) => projKey(x) === fc.p) : null;
-    const reviewGroups = this.suggestionGroups(projects);
+    const reviewGroups = this.suggestionGroups(scopeProjects(projects));
     const reviewCount = reviewGroups.reduce((sum, group) => sum + group.ids.length, 0);
     const agentLens = showAgents ? this.agentLensItems(fc, curProj, q) : null;
     const agentsToggle = h_flex().id("agents-lens-toggle").h(24).px(8).rounded(6).flex_none().items_center().gap(5).cursor_pointer()
@@ -5185,7 +5292,7 @@ export default class TaskBoard extends View {
       .child(div().flex_1())
       .child(this.suggestionButton(t, reviewCount ? `Suggestions · ${reviewCount}` : "Suggestions", () => {
         openSingletonOverlay(this, "inbox", { mod: "task-board", kind: "dialog", frame: "none", width: 780, height: 0.78,
-          props: { inbox: projects } });
+          props: { inbox: scopeProjects(projects) } });
       }, { tone: reviewCount ? "idle" : null }).id("review-suggestions"))
       .child(h_flex().id("newtask-toggle").h(24).px(9).rounded(6).flex_none().items_center().cursor_pointer()
         .text_size(11).font_semibold().text_color(t.accent_foreground).bg(t.accent)

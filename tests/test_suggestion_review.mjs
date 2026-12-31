@@ -217,47 +217,47 @@ test('Add source is hidden in Suggestions and Run history views', () => {
   assert.match(footer, /!history && !suggestions && !s\.matchDetails/);
 });
 
-test('Suggestions opens a general review and keeps the source filter while reviewing', () => {
-  const first = {name:'Project A', machine:'mac', root:'/a', meta:{'suggest-source-alpha':board}};
-  const second = {name:'Project B', machine:'linux', root:'/b', meta:{'suggest-source-alpha':'https://linear.app/demo/team/HD/all'}};
-  const groups = [{project:first, source:{id:'alpha'}, ids:['1', '2']}];
+test('Suggestions inbox shows items grouped by project with scope filtering', () => {
+  const first = {name:'Project A', machine:'mac', root:'/a', meta:{'suggest-source-alpha':board}, spaceId:'sp1'};
+  const second = {name:'Project B', machine:'linux', root:'/b', meta:{'suggest-source-alpha':'https://linear.app/demo/team/HD/all'}, spaceId:'sp2'};
+  const groups = [
+    {project:first, source:{id:'alpha', values:{source:board}}, ids:['1', '2']},
+    {project:second, source:{id:'alpha', values:{source:'https://linear.app/demo/team/HD/all'}}, ids:['HD-1']},
+  ];
   const labels = [], actions = new Map(), opened = [];
   const proxy = new Proxy({}, {get: (_target, key) => (...args) => {
     if (key === 'child' && typeof args[0] === 'string') labels.push(args[0]);
     if (key === 'when' && args[0]) args[1](proxy);
     return proxy;
   }});
-  const view = new Function('v_flex', 'h_flex', 'div', 'svg', 'sourceProvider', 'sourceSettings',
-    `return ({${slice('  inboxView(t)', '  async autoFetchRequest')}}).inboxView;`)(
+  const view = new Function('v_flex', 'h_flex', 'div', 'svg', 'sourceProvider', 'sourceSettings', 'sourceItemKey', 'localStorage', 'closeOverlay', 'props', 'checking', 'linkedTasks', 'trackerLinkKey', 'COLORS', 'readTextFile', 'sourceHeader', 'parseTasks', 'parseProjectMeta',
+    `return ({${slice('  inboxView(t)', '  async autoFetchRequest').replace(/\n\n  inboxItemDetail\(t, sel\)/, '\n,\n  inboxItemDetail(t, sel)')}}).inboxView;`)(
     () => proxy, () => proxy, () => proxy, () => proxy, sourceProvider,
-    (meta) => [{id:'alpha', values:{source:meta['suggest-source-alpha']}}]);
-  let filter, embedded;
+    (meta) => [{id:'alpha', values:{source:meta['suggest-source-alpha']}}],
+    sourceItemKey, {getItem:()=>null,setItem:()=>{},removeItem:()=>{}}, ()=>{}, ()=>({overlay:'test'}), ()=>false, linkedTasks, trackerLinkKey, {}, async()=>null, ()=>'', ()=>[], ()=>({}));
+  let filter;
   const owner = {inboxProjects:[first, second], inboxState:new Map(), suggestionGroups:() => groups,
     filterDD: (_t, _kind, label, _active, items, pick) => { filter = {label, items, pick}; return proxy; },
     suggestionButton: (_t, label, action) => {actions.set(label, action); return proxy;},
     openSuggestionSource(project, source) { opened.push([project, source]); this.sourceSetup = {autoFetch:{}}; },
-    sourceSetupView(_t, state, review) { embedded = [state, review]; return proxy; }};
+    sourceSetupView(_t, state, review) { return proxy; }};
   const cx = {notify() {}};
   view.call(owner, {});
   assert.equal(filter.label, 'All sources');
-  assert.equal(new Set(filter.items.map(({key}) => key)).size, 3);
-  assert.ok(labels.includes('2 ready to review · 2 configured sources'));
-  assert.ok(labels.includes('No saved suggestions'));
+  assert.ok(labels.includes('3 ready to review · all projects'));
+  assert.ok(labels.includes('Click an item to review it.'));
   assert.deepEqual(opened, []);
-  actions.get('Review · 2')(cx);
+  // Item-first: no 'Review · N' buttons, no 'No saved suggestions' for sources with items
+  assert.ok(!labels.includes('No saved suggestions'));
+  // Source filter should still work
+  filter.pick(filter.items[1].key, cx);
   view.call(owner, {});
   assert.equal(filter.label, 'Monday · alpha · Project A');
-  assert.equal(opened[0][0], first);
-  assert.deepEqual(embedded, [owner.sourceSetup, true]);
-  filter.pick(filter.items[2].key, cx);
-  view.call(owner, {});
-  assert.equal(filter.label, 'Linear · alpha · Project B');
-  assert.equal(opened.at(-1)[0], second);
-  assert.deepEqual(embedded, [owner.sourceSetup, true]);
+  assert.deepEqual(opened, [[first, groups[0].source]]);
   filter.pick(null, cx);
   view.call(owner, {});
   assert.equal(filter.label, 'All sources');
-  assert.match(source, /props: \{ inbox: projects \}/);
+  assert.match(source, /props: \{ inbox: scopeProjects\(projects\) \}/);
 });
 
 test('Linear team URLs infer scope and deduplicate issue URLs with different slugs', () => {
