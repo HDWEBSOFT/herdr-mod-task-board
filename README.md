@@ -222,8 +222,8 @@ names (e.g. `Todo`). The preview reads up to three pages of 25 matching issues,
 shows up to 10 with unlinked issues first, and says if more matches remain.
 Existing issue links count even if their title slug changed. An explicit Add
 can create a local task with `remote-provider: linear`; Preview itself does
-not write anything or use AI. Linear has no Auto fetch, Run history or saved
-Suggestions yet.
+not write anything or use AI. To save matches, confirm **Run now** or enable
+**Auto fetch** for the source.
 
 ### Auto fetch (opt-in)
 
@@ -235,16 +235,22 @@ it, but logging out, sleep, or an offline machine can delay checks. Install
 does not approve or fetch any source.
 
 In **Sources**, refresh Auto fetch and choose **Enable auto fetch** next to
-one saved Monday source. Confirm to authorize recurring **reads** for that
+one saved Monday or Linear source. Confirm to authorize recurring **reads** for that
 source and connection. Only enabled sources use their **Scan interval**
 (default `1h`). Refresh to see the last attempt, last success, next eligible
 check, and result or error. The first complete check saves a baseline. Later
 checks report new or changed matches and matches that disappeared. A check
-is limited to 10 pages (500 active items); if it is incomplete or fails, it
+is limited to 10 pages (500 active Monday items or 250 matching Linear issues); if it is incomplete or fails, it
 keeps the last good result instead of reporting no changes. **Run history**
-shows the latest 30 Auto fetch attempts per source, newest first, with item
+shows the latest 30 scheduled and manual attempts per source, newest first, with item
 counts or a short error. Preview runs are not recorded. Pausing keeps the
 history; uninstalling clears it along with approvals.
+
+**Run now** scans and saves matches for one source after confirmation, even
+without a scheduler or while Auto fetch is paused. It keeps the existing
+schedule and records a **Manual** run. **Check worker** verifies the installed
+script, state and scheduler without reading a tracker. Scheduling Linear
+requires worker v3; for existing installations use **Update worker** first.
 
 Use **Pause** to revoke approval for one source, or **Uninstall** to remove
 that machine's worker and revoke its approvals. A deleted source or changed
@@ -254,9 +260,11 @@ AI, or starts agents. The worker does not write `.tasks.md`. It keeps counts,
 item fingerprints and up to 50 candidate IDs and titles on the project machine;
 run history contains no titles or tokens.
 
-Use **Suggestions**, next to **New task** in the board header, to review saved
-items in the selected machine, workspace and project. **Suggestions** is also available under each
-source. **Dismiss** hides that version; **Undo** restores it. A change to the
+Use **Suggestions**, next to **New task** in the board header, to open the
+shared review across tracked projects. **All sources** shows each configured
+source; select one in the source filter to review it without leaving the
+modal. Both Monday and Linear saved matches appear in the pending count.
+Refresh loads saved suggestions only. **Dismiss** hides that version; **Undo** restores it. A change to the
 title, status or labels can bring the item back. Already linked items don't add
 to the pending count. **Run history → View matches** shows retained match IDs
 and their current local columns. Completed runs show checked, matched, and

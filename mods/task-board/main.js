@@ -221,22 +221,24 @@ const AUTO_FETCH_ERRORS = {
   scheduler: "The user scheduler is unavailable or did not accept the change.",
   "scheduler-conflict": "A scheduler entry already exists and is not safe to replace.",
   "worker-upgrade": "The installed worker could not be verified for this update. Nothing was changed.",
+  ...LINEAR_PREVIEW_ERRORS,
+  "worker-check": "The installed worker script or saved state could not be validated.",
   "not-installed": "Install and start the worker on this machine first.",
   "approval-changed": "The source or connection changed. Review it before enabling again.",
-  "config-changed": "The source settings changed during the scan. It will retry.",
-  "invalid-source": "This source needs a supported Monday board, a connection and a valid interval.",
+  "config-changed": "The source settings changed during the scan. Review them before trying again.",
+  "invalid-source": "This source needs a supported tracker URL, a connection and a valid interval.",
   "private-file": "A worker or connection file is not private to this account.",
   connection: "The saved connection could not be read on the project machine.",
-  token: "The environment file needs one literal MONDAY_API_TOKEN entry.",
-  auth: "Monday refused access. Check the token and board permissions.",
-  rate: "Monday rate-limited the request. Auto fetch will retry later.",
+  token: "Check the environment file for exactly one LINEAR_API_KEY or MONDAY_API_TOKEN, as appropriate.",
+  auth: "The tracker refused access. Check Read permission and team or board access.",
+  rate: "The tracker rate-limited the request. Wait before trying again.",
   board: "Monday returned a different board than the one approved.",
   "board-type": "Only classic Monday boards are supported.",
-  incomplete: "The full board could not be checked. The last good result was kept.",
+  incomplete: "The scan did not finish within its limits. The last good result was kept.",
   "source-limit": "This worker already has 64 approved sources.",
   "state-limit": "The worker's saved results reached their storage limit. The last good result was kept.",
   "dismissal-limit": "The worker has reached its saved dismissal limit.",
-  api: "Could not read Monday. The last good result was kept.",
+  api: "Could not read the tracker. The last good result was kept.",
 };
 
 // Exact remote snapshot check; hc file edit would also match a substring.
@@ -531,6 +533,18 @@ function taskLinks(task) {
 function mondayItemUrl(boardUrl, id) {
   const board = MONDAY_BOARD.exec(boardUrl);
   return board && /^[1-9][0-9]{0,19}$/.test(id) ? `https://${board[1].toLowerCase()}/boards/${board[2]}/pulses/${id}` : null;
+}
+
+function sourceProvider(url) {
+  return MONDAY_BOARD.test(url) ? "Monday" : LINEAR_TEAM.test(url) ? "Linear" : null;
+}
+
+function sourceItemKey(url, id) {
+  const linear = LINEAR_TEAM.exec(url);
+  if (!linear) return mondayItemUrl(url, id);
+  const prefix = `${linear[2].toLowerCase()}-`;
+  const code = String(id).toLowerCase();
+  return code.startsWith(prefix) && /^[0-9]+$/.test(code.slice(prefix.length)) ? `https://linear.app/${linear[1].toLowerCase()}/issue/${code}` : null;
 }
 
 function suggestionUrl(sourceUrl, item) {
@@ -874,7 +888,6 @@ export default class TaskBoard extends View {
       this.handle = cx.focus_handle();
       this.handle.focus();
       this.refreshInbox(cx);
-      if (_props.source) this.openSuggestionSource(_props.source.project, _props.source.source, cx);
       return;
     }
     if (_props?.setup) {
@@ -3949,7 +3962,7 @@ export default class TaskBoard extends View {
         const entry = state.result.sources?.[source.id];
         if (!entry || entry.url !== source.values.source || entry.ref !== source.values.connection || entry.error === "approval-changed" || !Array.isArray(entry.ids)) continue;
         const ids = entry.ids.filter((id) => {
-          const url = mondayItemUrl(entry.url, id);
+          const url = sourceItemKey(entry.url, id);
           if (!url || links.has(url) || counted.has(url)) return false;
           counted.add(url);
           return true;
@@ -3981,46 +3994,73 @@ export default class TaskBoard extends View {
   }
 
   inboxView(t) {
+    const options = this.inboxProjects.flatMap((project) => sourceSettings(project.meta ?? {}).map((source) => {
+      const key = JSON.stringify([project.machine ?? null, project.root, source.id]);
+      const provider = sourceProvider(source.values.source);
+      return { key, project, source, provider };
+    }));
+    const selected = options.find((option) => option.key === this.inboxSource);
     const groups = this.suggestionGroups(this.inboxProjects);
-    const projects = new Map();
-    for (const group of groups) {
-      const rows = projects.get(group.project) ?? [];
-      rows.push(group);
-      projects.set(group.project, rows);
-    }
-    const pending = groups.reduce((sum, group) => sum + group.ids.length, 0);
+    const total = groups.reduce((sum, group) => sum + group.ids.length, 0);
     const states = [...this.inboxState.values()];
     const loading = states.some((state) => state.pending);
-    const unavailable = states.some((state) => state.error || Object.values(state.result?.sources ?? {}).some((entry) => entry.ids == null));
-    return v_flex().size_full().gap(12).p(16).rounded(10).bg(t.background).border(1).border_color(t.border).track_focus(this.handle)
-      .child(h_flex().flex_none().gap(8).p(12).rounded(8).items_center().bg(t.raised).border(1).border_color(t.border)
+    const count = ({project, source}) => groups.find((group) => group.project === project && group.source.id === source.id)?.ids.length ?? 0;
+    const pick = (key, cx) => {
+      this.inboxSource = key;
+      this.sourceSetup = null;
+      const option = options.find((candidate) => candidate.key === key);
+      if (option?.provider) this.openSuggestionSource(option.project, option.source, cx);
+      cx.notify();
+    };
+    const message = (text) => div().text_size(11).text_color(t.muted).child(text);
+    const rows = new Map();
+    for (const option of options) {
+      if (!rows.has(option.project)) rows.set(option.project, []);
+      rows.get(option.project).push(option);
+    }
+    return v_flex().size_full().gap(10).p(16).rounded(10).bg(t.background).border(1).border_color(t.border).track_focus(this.handle)
+      .child(h_flex().flex_none().gap(8).items_center().flex_wrap()
         .child(v_flex().flex_1().min_w(0).gap(3)
-          .child(div().text_size(16).font_semibold().text_color(t.foreground).child("Suggestions"))
-          .child(div().text_size(11).text_color(t.muted).child(pending
-            ? `${pending} ready to review · ${groups.length} ${groups.length === 1 ? "source" : "sources"}`
-            : "Review saved suggestions before adding them to your board.")))
+          .child(div().text_size(16).font_semibold().text_color(t.foreground).child("Review suggestions"))
+          .child(message(`${total} ready to review · ${options.length} configured sources`)))
+        .child(this.filterDD(t, "review-source", selected ? `${selected.provider} · ${selected.source.id} · ${selected.project.name}` : "All sources", Boolean(selected), [
+          { key: null, label: "All sources", on: !selected },
+          ...options.map((option) => ({ key: option.key, on: selected === option,
+            label: `${option.provider ?? "Tracker"} · ${option.source.id} · ${option.project.name} · ${option.project.machine || "This computer"}`,
+            hint: option.provider ? String(count(option)) : "Unsupported" })),
+        ], pick, 235))
         .child(this.suggestionButton(t, "Refresh", (cx) => this.refreshInbox(cx), { disabled: loading }))
         .child(this.suggestionButton(t, "Close", () => closeOverlay(props().overlay))))
-      .child(v_flex().flex_1().min_h(0).gap(10).px(2).overflow_y_scrollbar().mode("hover")
-        .when(loading || unavailable || !pending, (el) => el.child(div().p(12).rounded(8).bg(t.canvas).border(1).border_color(t.border)
-          .text_size(12).text_color(t.muted).child(loading ? "Loading saved suggestions…" : unavailable
-            ? "Some sources are unavailable. Only verified suggestions are shown." : "No suggestions waiting for review in this scope.")))
-        .children([...projects].map(([project, rows]) => v_flex().flex_none().gap(7).p(10).rounded(8).bg(t.raised).border(1).border_color(t.border)
-          .child(h_flex().gap(7).items_center()
-            .child(svg("mods/task-board/icon-project.svg").size(13).flex_none().text_color(t.accent))
-            .child(div().flex_1().min_w(0).truncate().text_size(13).font_semibold().text_color(t.foreground).child(project.name))
-            .child(div().min_w(0).truncate().text_size(11).text_color(t.muted).child(project.machine || "This computer")))
-          .children(rows.map(({ source, ids }) => h_flex().gap(8).p(8).rounded(6).items_center().bg(t.canvas).border(1).border_color(t.border)
-            .child(div().px(6).py(2).rounded(4).bg(t.selected).text_size(10).text_color(t.foreground).child(MONDAY_BOARD.test(source.values.source) ? "Monday" : "Tracker"))
-            .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.foreground).child(source.id))
-            .child(this.suggestionButton(t, `Review · ${ids.length}`, (cx) => this.openSuggestionSource(project, source, cx), { tone: "idle" })))))));
+      .child(selected && this.sourceSetup ? this.sourceSetupView(t, this.sourceSetup, true)
+        : v_flex().flex_1().min_h(0).gap(8).overflow_y_scrollbar().mode("hover")
+          .when(Boolean(selected && !selected.provider), (el) => el.child(message("This tracker is not supported yet.")))
+          .when(!selected, (el) => el
+            .when(loading || !options.length, (body) => body.child(message(loading ? "Loading saved suggestions…" : "No sources configured.")))
+            .children([...rows].map(([project, entries]) => v_flex().flex_none().gap(5).p(8).rounded(6).bg(t.raised)
+              .child(h_flex().gap(6).items_center()
+                .child(svg("mods/task-board/icon-project.svg").size(12).flex_none().text_color(t.working))
+                .child(div().flex_1().min_w(0).truncate().text_size(12).font_semibold().child(project.name))
+                .child(svg("mods/task-board/icon-machine.svg").size(12).flex_none().text_color(t.accent))
+                .child(message(project.machine || "This computer")))
+              .children(entries.map((option) => {
+                const n = count(option);
+                const state = this.inboxState.get(`${project.machine ?? ""}|${project.root}/.tasks.md`);
+                const entry = state?.result?.sources?.[option.source.id];
+                const status = !option.provider ? "Unsupported" :
+                  state?.pending ? "Loading…" : state?.error || (entry && entry.ids == null) ? "Unavailable" : n ? `${n} pending` : "No saved suggestions";
+                return h_flex().gap(8).p(6).rounded(5).items_center().bg(t.canvas)
+                  .child(message(option.provider ?? "Tracker"))
+                  .child(div().flex_1().min_w(0).truncate().text_size(12).child(option.source.id))
+                  .child(message(status))
+                  .child(this.suggestionButton(t, n ? `Review · ${n}` : "View source", (cx) => pick(option.key, cx), { tone: n ? "idle" : null }));
+              }))))));
   }
 
   async autoFetchRequest(machine, action, params) {
     const code = await readTextFile(`${appHome()}/mods/task-board/auto-fetch.py`);
     if (!code) throw new Error();
     const args = action === "install" || action === "upgrade" ? [code] : params;
-    const result = await exec("python3", ["-I", "-S", "-B", "-c", code, action, ...args], { on: machine, timeout: 40000 });
+    const result = await exec("python3", ["-I", "-S", "-B", "-c", code, action, ...args], { on: machine, timeout: action === "run-now" ? 180000 : 40000 });
     if (result.code !== 0) throw new Error();
     return JSON.parse(result.stdout);
   }
@@ -4028,17 +4068,27 @@ export default class TaskBoard extends View {
   autoFetchCommand(machine, state, cx, action = "status", params = []) {
     if (checking() || state.pending) return;
     state.pending = true;
-    state.error = state.confirm = null;
+    state.runningSource = action === "run-now" ? params[1] : null;
+    state.error = state.confirm = state.notice = null;
     cx.notify();
     cx.spawn(async (cx) => {
       try {
         const data = await this.autoFetchRequest(machine, action, params);
         if (data.error) state.error = Object.hasOwn(AUTO_FETCH_ERRORS, data.error) ? AUTO_FETCH_ERRORS[data.error] : "Auto fetch could not complete the operation.";
-        else state.result = data;
+        else {
+          state.result = data;
+          if (action === "check-worker") state.notice = "Worker and scheduler checked. No tracker read.";
+          if (action === "run-now" || action === "enable" || action === "disable") {
+            setShared("taskboard.suggestionReviewRevision", Date.now());
+            if (this.inboxProjects) this.refreshInbox(cx);
+            if (action === "run-now" && !data.sources?.[params[1]]?.error) state.notice = "Scan completed. Check Suggestions or Run history.";
+          }
+        }
       } catch {
-        state.error = "Could not verify Auto fetch. Check the mod installation, machine connectivity and Python 3.9+.";
+        state.error = action === "run-now" ? "Could not confirm the scan result. Check Run history before retrying." : "Could not verify Auto fetch. Check the mod installation, machine connectivity and Python 3.9+.";
       } finally {
         state.pending = false;
+        state.runningSource = null;
         cx.notify();
       }
     });
@@ -4081,9 +4131,10 @@ export default class TaskBoard extends View {
             .child(div().flex_1().min_w(0).truncate().child(target))
             .child(div().text_color(t.muted).child(summary))
             .child(this.autoFetchButton(t, "Refresh", act("status"), state.pending))
+            .when(Boolean(result?.installed) && !state.confirm, (el) => el.child(this.autoFetchButton(t, "Check worker", act("check-worker"), state.pending)))
             .when(Boolean(result) && !state.confirm && !state.error, (el) => el
               .when(!result.installed && !result.active, (row) => row.child(this.autoFetchButton(t, "Install", choose("install"), state.pending)))
-              .when(result.active && result.workerVersion === 1, (row) => row.child(this.autoFetchButton(t, "Update worker", choose("upgrade"), state.pending)))
+              .when(result.installed && [1, 2].includes(result.workerVersion), (row) => row.child(this.autoFetchButton(t, "Update worker", choose("upgrade"), state.pending)))
               .when(result.installed, (row) => row.child(this.autoFetchButton(t, "Uninstall", choose("remove"), state.pending)))))
           .when(Boolean(state.confirm), (el) => el.child(h_flex().items_center().gap(6).flex_wrap()
             .child(div().text_color(t.muted).child(state.confirm === "install"
@@ -4092,6 +4143,7 @@ export default class TaskBoard extends View {
               : `Remove the worker and revoke all source approvals on ${target}? Tasks and connections stay unchanged.`))
             .child(this.autoFetchButton(t, "Confirm", act(state.confirm)))
             .child(this.autoFetchButton(t, "Cancel", (cx) => { state.confirm = null; cx.notify(); }))))
+          .when(Boolean(state.notice), (el) => el.child(div().text_color(t.muted).child(state.notice)))
           .when(Boolean(state.error), (el) => el.child(div().text_color(t.blocked).child(state.error)));
       }));
   }
@@ -4100,32 +4152,39 @@ export default class TaskBoard extends View {
     const state = s.autoFetch;
     const entry = state.result?.sources?.[source.id];
     const time = (value) => value ? new Date(value * 1000).toLocaleString() : "—";
+    const valid = /^env-[a-f0-9]{64}$/.test(source.values.connection);
+    const needsApproval = entry?.error === "approval-changed";
+    const paused = entry?.paused;
+    const scheduled = entry?.next != null && !paused;
+    const needsUpgrade = sourceProvider(source.values.source) === "Linear" && state.result?.workerVersion !== 3;
+    const canEnable = valid && state.result?.active && !needsUpgrade && (!scheduled || needsApproval);
+    const actionable = !s.busy && !state.pending;
+    const confirm = state.confirm?.id === source.id ? state.confirm.op : null;
+    const choose = (op) => (cx) => { state.confirm = { id: source.id, op }; cx.notify(); };
     const action = (op) => (cx) => {
+      if (!actionable) return;
       if (op === "disable") return this.autoFetchCommand(s.machine, state, cx, op, [s.path, source.id]);
-      if (state.confirm !== source.id || !actionable || !state.result?.active) return;
+      if (confirm !== op || !valid || (op === "enable" && !canEnable)) return;
       const connections = s.machine ? "" : `${appHome()}/taskboard/connections`;
       this.autoFetchCommand(s.machine, state, cx, op, [s.path, source.id, source.values.source, source.values.connection, connections]);
     };
-    const needsApproval = entry?.error === "approval-changed";
-    const paused = entry?.paused;
-    const actionable = !s.busy && !state.pending && !state.error;
     return v_flex().gap(3).text_size(11).text_color(t.muted)
       .child(h_flex().gap(6).items_center().flex_wrap()
-        .child(entry ? (paused ? "Auto fetch paused" : needsApproval ? "Needs approval" : state.result.active ? "Auto fetch on" : "Approved · scheduler inactive") : state.result ? "Auto fetch off" : "Auto fetch not checked")
-        .when(Boolean(state.result?.active) && (!entry || paused || needsApproval) && state.confirm !== source.id &&
-          MONDAY_BOARD.test(source.values.source) && /^env-[a-f0-9]{64}$/.test(source.values.connection),
-          (el) => el.child(this.autoFetchButton(t, "Enable auto fetch", (cx) => { state.confirm = source.id; cx.notify(); }, !actionable)))
-        .when(Boolean(entry) && !paused, (el) => el.child(this.autoFetchButton(t, "Pause", action("disable"), state.pending || s.busy))))
-      .when(state.confirm === source.id, (el) => el.child(h_flex().gap(6).items_center().flex_wrap()
-        .child(`Allow recurring reads of ${source.id} on ${s.machine || "this computer"}? No tasks, statuses or comments will be changed.`)
-        .child(this.autoFetchButton(t, "Confirm enable", action("enable"), !actionable))
+        .child(needsApproval ? "Needs approval" : scheduled ? (state.result.active ? "Auto fetch on" : "Approved · scheduler inactive") : paused ? "Auto fetch paused" : "Auto fetch off")
+        .when(valid && !confirm, (el) => el.child(this.autoFetchButton(t, state.runningSource === source.id ? "Running…" : "Run now", choose("run-now"), !actionable)))
+        .when(canEnable && !confirm, (el) => el.child(this.autoFetchButton(t, "Enable auto fetch", choose("enable"), !actionable)))
+        .when(scheduled, (el) => el.child(this.autoFetchButton(t, "Pause", action("disable"), !actionable))))
+      .when(Boolean(state.result?.installed && needsUpgrade), (el) => el.child("Update worker in Setup to schedule Linear reads. Run now does not need an upgrade."))
+      .when(Boolean(confirm), (el) => el.child(h_flex().gap(6).items_center().flex_wrap()
+        .child(confirm === "enable" ? `Allow recurring reads of ${source.id} on ${s.machine || "this computer"}?` : `Read ${source.id} now and save its suggestions? The schedule and tracker stay unchanged.`)
+        .child(this.autoFetchButton(t, confirm === "enable" ? "Confirm enable" : "Confirm run", action(confirm), !actionable))
         .child(this.autoFetchButton(t, "Cancel", (cx) => { state.confirm = null; cx.notify(); }))))
       .when(Boolean(entry), (el) => el
         .child(`Last attempt: ${time(entry.attempt ?? entry.history?.[0]?.at)} · Last success: ${time(entry.success ?? entry.history?.find((run) => run.outcome === "success" || run.outcome === "baseline")?.at)} · Next: ${state.result.active ? time(entry.next) : "—"}`)
         .when(Boolean(entry.error), (row) => row.child(div().text_color(t.blocked)
           .child(Object.hasOwn(AUTO_FETCH_ERRORS, entry.error) ? AUTO_FETCH_ERRORS[entry.error] : "Auto fetch failed.")))
         .when(Boolean(entry.success) && !entry.error, (row) => row.child(entry.new == null
-          ? `Baseline saved · ${entry.scanned} active items checked`
+          ? `Baseline saved · ${entry.scanned} items checked`
           : entry.new || entry.changed || entry.removed ? `${entry.new} new · ${entry.changed} changed · ${entry.removed} no longer match`
           : "No matching changes")));
   }
@@ -4187,7 +4246,7 @@ export default class TaskBoard extends View {
         values.scope = JSON.stringify(values.scope);
         values["prompt-encoding"] = "json";
       }
-      if (LINEAR_TEAM.test(values.source)) values["status-column"] = values.interval = "";
+      if (LINEAR_TEAM.test(values.source)) values["status-column"] = "";
       if (values["status-column"] && !/^[a-zA-Z0-9_-]{1,80}$/.test(values["status-column"])) return reject("Enter the Monday status column ID, or leave it blank.");
       if (values.interval && !/^[1-9]\d*[mhd]$/.test(values.interval)) return reject("Use a positive interval like 30m, 2h or 1d, or leave it blank for 1h.");
       environmentPath = draft.environmentFile.value().trim();
@@ -4267,7 +4326,8 @@ export default class TaskBoard extends View {
           return;
         }
         const text = await readTextFile(s.path, { on: s.machine });
-        if (text == null || sourceHeader(text) !== s.header) {
+        const header = text == null ? null : sourceHeader(text);
+        if (header == null || header !== s.header) {
           preview.error = "The project header changed. Reopen Setup before running Preview again.";
           return;
         }
@@ -4432,7 +4492,7 @@ export default class TaskBoard extends View {
     });
   }
 
-  sourceSetupView(t, s) {
+  sourceSetupView(t, s, review = false) {
     const button = (label, action, primary = false) => h_flex().flex_none().h(25).px(8).rounded(6).items_center()
       .text_size(11).border(1).border_color(primary && !s.busy ? t.accent : t.border)
       .text_color(s.busy ? t.dim : primary ? t.accent_foreground : t.foreground)
@@ -4523,9 +4583,11 @@ export default class TaskBoard extends View {
           .child(h_flex().gap(6).items_center()
             .child(div().min_w(0).truncate().text_size(15).font_semibold().text_color(t.foreground).child(suggestions.id))
             .child(div().px(6).py(2).rounded(4).bg(t.selected).text_size(10).text_color(t.foreground)
-              .child(MONDAY_BOARD.test(suggestions.values.source) ? "Monday" : "Tracker")))
-          .child(div().text_size(11).text_color(t.muted).child("Choose a local column. Nothing is added before you confirm.")))
-        .child(this.suggestionButton(t, "Refresh", (cx) => { s.approval = null;
+              .child(sourceProvider(suggestions.values.source) ?? "Tracker")))
+          .child(div().text_size(11).text_color(t.muted).child("Choose a local column. Nothing is added before you confirm."))
+          .when(review, (el) => el.child(this.autoFetchSourceRow(t, s, suggestions)))
+          .when(Boolean(state.notice), (el) => el.child(div().text_size(11).text_color(t.muted).child(state.notice))))
+        .child(this.suggestionButton(t, review ? "Refresh source" : "Refresh", (cx) => { s.approval = null;
           this.refreshLocalLinks(s, cx, suggestions.id);
           this.autoFetchCommand(s.machine, state, cx, "status", [s.path, suggestions.id]);
         }, { disabled: state.pending || s.busy })));
@@ -4534,14 +4596,14 @@ export default class TaskBoard extends View {
       if (state.result && !state.pending && !state.error && (!current || !entry.suggestions?.length))
         content.child(div().text_color(t.muted).child(current && entry.suggestions == null
           ? "No review details are available for the current settings. Wait for the next completed scan."
-          : "No saved suggestions for this source. Use Preview to review a sample."));
+          : "No saved suggestions yet. Use Run now to read this source and save its matches."));
       if (entry?.suggestionsLimited) content.child(div().text_size(11).text_color(t.muted).child("This view shows up to 50 suggestions from the source."));
       if (s.reviewError) content.child(div().text_color(t.blocked).child(s.reviewError));
       if (s.dismissed?.source.id === suggestions.id) content.child(h_flex().gap(8).items_center()
         .child(div().text_color(t.muted).child("Suggestion dismissed."))
         .child(button("Undo", (cx) => this.reviewDecision(s, s.dismissed.source, s.dismissed.item, "undo", cx))));
       content.children((!state.pending && !state.error ? candidates : []).map((item) => {
-        const url = mondayItemUrl(suggestions.values.source, item.id);
+        const url = suggestionUrl(suggestions.values.source, item);
         return v_flex().gap(8).flex_none().p(10).rounded(8).border(1).border_color(s.approval?.item === item ? t.accent : t.border).bg(t.canvas)
           .child(div().text_size(13).font_semibold().text_color(t.foreground).child(item.name || `Tracker item ${item.id}`))
           .when(Boolean(item.status || item.reason), (el) => el.child(h_flex().gap(6).items_center()
@@ -4550,7 +4612,7 @@ export default class TaskBoard extends View {
           .child(h_flex().gap(6).items_center().flex_wrap()
             .when(Boolean(url), (el) => el.child(this.suggestionButton(t, "Open source", (cx) => cx.open_url(url))))
             .child(addSuggestion(suggestions, item))
-            .when(Boolean(item.fingerprint && url && !links.has(url) && s.approval?.item !== item), (el) => el.child(this.suggestionButton(t, "Dismiss", (cx) =>
+            .when(Boolean(item.fingerprint && url && !links.has(trackerLinkKey(url)) && s.approval?.item !== item), (el) => el.child(this.suggestionButton(t, "Dismiss", (cx) =>
               this.reviewDecision(s, suggestions, item, "dismiss", cx), { disabled: s.busy }))));
       }));
     } else if (history) {
@@ -4559,7 +4621,7 @@ export default class TaskBoard extends View {
       content.child(h_flex().gap(8).items_center()
         .child(div().flex_1().text_size(13).font_semibold().text_color(t.foreground).child(`Run history — ${history}`))
         .child(this.autoFetchButton(t, "Refresh", (cx) => this.autoFetchCommand(s.machine, state, cx, "status", [s.path, history]), state.pending)))
-        .child(div().text_size(11).text_color(t.muted).child("Last 30 Auto fetch attempts on this machine. Manual Preview is not recorded here."));
+        .child(div().text_size(11).text_color(t.muted).child("Last 30 scheduled and Run now attempts. Preview is not recorded here."));
       if (state.pending) content.child(div().text_color(t.muted).child("Loading run history…"));
       if (state.error) content.child(div().text_color(t.blocked).child(state.error));
       if (state.result && !state.pending && !state.error && !runs.length) content.child(div().text_color(t.muted).child("No Auto fetch runs recorded yet."));
@@ -4578,12 +4640,12 @@ export default class TaskBoard extends View {
           if (!detail.matched) content.child(div().text_color(t.muted).child("No matches in this run."));
           content.children(detail.matches.map((match) => {
             const id = typeof match === "string" ? match : match.id;
-            const url = mondayItemUrl(detail.url, id);
-            const link = links.get(url);
+            const url = sourceItemKey(detail.url, id);
+            const link = url && links.get(trackerLinkKey(url));
             return h_flex().gap(8).p(6).items_center().bg(t.canvas).rounded(5)
-              .child(div().flex_1().text_color(t.foreground).child(match.name || link?.task.title || `Monday item ${id}`))
+              .child(div().flex_1().text_color(t.foreground).child(match.name || link?.task.title || `Tracker item ${id}`))
               .child(link ? linkedView(link) : div().text_color(t.muted).child("Not linked"))
-              .when(Boolean(url), (el) => el.child(button("Open in Monday", (cx) => cx.open_url(url))));
+              .when(Boolean(url), (el) => el.child(button(`Open in ${sourceProvider(detail.url)}`, (cx) => cx.open_url(url))));
           }));
         }
       } else content.children(runs.map((entry) => {
@@ -4591,7 +4653,7 @@ export default class TaskBoard extends View {
           entry.outcome === "incomplete" ? "Incomplete" : "Failed";
         return v_flex().gap(3).flex_none().p(7).rounded(5).border(1).border_color(t.border).bg(t.canvas).text_size(11)
           .child(div().font_semibold().text_color(entry.error ? t.blocked : t.foreground)
-            .child(`${new Date(entry.at * 1000).toLocaleString()} · Automatic · ${label}`))
+            .child(`${new Date(entry.at * 1000).toLocaleString()} · ${entry.trigger === "manual" ? "Manual" : "Automatic"} · ${label}`))
           .when(entry.scanned != null, (el) => el.child(div().text_color(t.muted).child(entry.matched == null
             ? `${entry.scanned} checked · Match counts not recorded` : `${entry.scanned} checked · ${entry.matched} matched · ${entry.unmatched} did not match`)))
           .when(entry.new != null, (el) => el.child(div().text_color(t.muted).child(`${entry.new} new · ${entry.changed} changed · ${entry.removed} no longer match`)))
@@ -4630,7 +4692,7 @@ export default class TaskBoard extends View {
         : field("Source ID", draft.key, "Unique in this project. Lowercase letters, digits and single hyphens (up to 48 characters)."));
       const linear = LINEAR_TEAM.exec(draft.inputs.source.value().trim());
       for (const [key, [label, , hint]] of Object.entries(SOURCE_FIELDS)) {
-        if (linear && (key === "status-column" || key === "interval")) continue;
+        if (linear && key === "status-column") continue;
         content.child(field(label, draft.inputs[key], hint, key === "scope"));
         if (key === "source" && linear) content.child(div().text_size(11).text_color(t.muted)
           .child(`Linear · Workspace: ${linear[1]} · Team: ${linear[2]} · Preview verifies access`));
@@ -4643,20 +4705,21 @@ export default class TaskBoard extends View {
       if (!sources.length) content.child(div().text_size(11).text_color(t.muted).child("No sources configured for this project."));
       if (sources.length) content.child(h_flex().gap(6).items_center()
         .child(this.autoFetchButton(t, "Refresh auto fetch", (cx) => this.autoFetchCommand(s.machine, s.autoFetch, cx, "status", [s.path]), s.autoFetch.pending))
+        .when(Boolean(s.autoFetch.notice), (el) => el.child(div().text_size(11).text_color(t.muted).child(s.autoFetch.notice)))
         .when(Boolean(s.autoFetch.error), (el) => el.child(div().text_size(11).text_color(t.blocked).child(s.autoFetch.error))));
       content.children(sources.slice(0, s.limit).map((source) => v_flex().flex_none().gap(4).p(8).rounded(6).bg(t.canvas).border(1).border_color(t.border)
         .child(h_flex().gap(6).items_center()
           .child(div().flex_1().min_w(0).truncate().font_semibold().text_size(12).text_color(t.foreground).child(source.id))
           .when(Boolean(source.values.connection), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child("Env file set")))
-          .when(MONDAY_BOARD.test(source.values.source), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(source.values.interval || "1h")))
-          .when(MONDAY_BOARD.test(source.values.source) || LINEAR_TEAM.test(source.values.source), (el) => el.child(button("Preview", (cx) => this.previewSource(s, source, cx))))
-          .when(MONDAY_BOARD.test(source.values.source), (row) => row.child(button("Suggestions", (cx) => {
+          .when(Boolean(sourceProvider(source.values.source)), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(source.values.interval || "1h")))
+          .when(sourceProvider(source.values.source), (el) => el.child(button("Preview", (cx) => this.previewSource(s, source, cx))))
+          .when(Boolean(sourceProvider(source.values.source)), (row) => row.child(button("Suggestions", (cx) => {
             s.suggestions = source;
             s.autoFetch = {};
             this.autoFetchCommand(s.machine, s.autoFetch, cx, "status", [s.path, source.id]);
             cx.notify();
           })))
-          .when(MONDAY_BOARD.test(source.values.source), (el) => el.child(button("Run history", (cx) => {
+          .when(Boolean(sourceProvider(source.values.source)), (el) => el.child(button("Run history", (cx) => {
             s.runHistory = source.id;
             s.autoFetch = {};
             this.autoFetchCommand(s.machine, s.autoFetch, cx, "status", [s.path, source.id]);
@@ -4668,18 +4731,18 @@ export default class TaskBoard extends View {
             else { s.removing = source.id; cx.notify(); }
           })))
         .child(div().text_size(11).text_color(t.muted).child(source.values.source))
-        .when(MONDAY_BOARD.test(source.values.source), (el) => el.child(this.autoFetchSourceRow(t, s, source)))
-        .when(!MONDAY_BOARD.test(source.values.source), (el) => {
-          const linear = LINEAR_TEAM.exec(source.values.source);
-          return el.child(div().text_size(11).text_color(t.muted).child(linear
-            ? `Linear · Workspace: ${linear[1]} · Team: ${linear[2]} · Preview only`
-            : "Saved configuration only · This source cannot be scanned yet."));
-        })
+        .when(Boolean(sourceProvider(source.values.source)), (el) => el.child(this.autoFetchSourceRow(t, s, source)))
+        .when(!sourceProvider(source.values.source), (el) => el.child(div().text_size(11).text_color(t.muted)
+          .child("Saved configuration only · This source cannot be scanned yet.")))
         .when(Boolean(s.autoFetch.result?.sources?.[source.id]?.statusColumns?.length), (el) => el.child(div().text_size(11).text_color(t.muted).child(
           `Monday status columns: ${(s.autoFetch.result?.sources?.[source.id]?.statusColumns ?? []).map((c) => `${c.title} (${c.id})`).join(" · ")}`)))
         .when(Boolean(source.values.scope), (el) => el.child(div().truncate().text_size(11).text_color(t.dim).child(source.values.scope.replace(/\s+/g, " "))))));
       if (sources.length > s.limit) content.child(button("Show more", (cx) => { s.limit += 15; cx.notify(); }));
     }
+    if (review) return v_flex().flex_1().min_h(0).gap(6)
+      .child(content)
+      .when(Boolean(s.error || s.notice), (el) => el.child(div().flex_none().text_size(11)
+        .text_color(s.error ? t.blocked : t.muted).child(s.error || s.notice)));
     return div().size_full().bg(t.background).p(16).rounded(10).border(1).border_color(t.border).track_focus(this.handle)
       .child(v_flex().size_full().min_h(0).gap(10)
         .child(h_flex().flex_none().gap(8).items_center()
@@ -4706,7 +4769,7 @@ export default class TaskBoard extends View {
               .child(div().min_w(0).truncate().text_size(11).font_semibold().text_color(t.foreground).child(s.machine || "this computer"))))
           .child(div().text_size(11).text_color(t.muted).child(s.path))
           .child(div().text_size(10.5).text_color(t.dim).child(preview
-            ? "Preview only reads Monday; it does not run AI, add tasks or schedule jobs."
+            ? `Preview only reads ${preview.provider}; it does not run AI, add tasks or schedule jobs.`
             : "Saving does not enable Auto fetch. Preview is manual and does not schedule jobs.")))
         .child(content)
         .when(Boolean(s.error || s.notice || s.busy), (el) => el.child(div().flex_none().text_size(11)
@@ -4784,7 +4847,7 @@ export default class TaskBoard extends View {
             ])))
           .children([
             ["Install once, approve each source", "Install sets up launchd on macOS or systemd --user on Linux. It does not open an agent or read Monday. In Sources, confirm Enable auto fetch for each source you want to read on its saved interval."],
-            ["Baseline and history", "The first complete scan saves a baseline. Later scans compare against it. Run history shows the last 30 scheduled attempts. Preview only reads a sample and does not change the schedule or history."],
+            ["Baseline and history", "The first complete scan saves a baseline. Later scans compare against it. Run history shows the last 30 scheduled and manual attempts. Preview only reads a sample and does not change the schedule or history."],
             ["Review or stop", "Suggestions in the board header opens the pending list. Adding a task requires confirmation; Dismiss hides the same version. Pause stops future reads and keeps history. Uninstall removes the timer and clears approvals and history, but keeps tasks and connections."],
           ].map(([title, body]) => v_flex().flex_none().gap(4).p(8).rounded(6).border(1).border_color(t.border).bg(t.canvas)
             .child(div().text_size(12).font_semibold().text_color(t.foreground).child(title))
@@ -4958,7 +5021,7 @@ export default class TaskBoard extends View {
     const h = props()?.history;
     if (h) return this.historyView(t, h);
     if (props()?.setup) return this.setupView(t);
-    if (props()?.inbox) return this.sourceSetup ? this.sourceSetupView(t, this.sourceSetup) : this.inboxView(t);
+    if (props()?.inbox) return this.inboxView(t);
     const now = Date.now();
     const snap = this.snap;
     const projects = snap.projects ?? [];
@@ -5050,8 +5113,7 @@ export default class TaskBoard extends View {
       .child("Compact");
 
     const curProj = fc.p ? projects.find((x) => projKey(x) === fc.p) : null;
-    const reviewProjects = projects.filter((x) => (fc.m === null || machKey(x) === fc.m) && (!fc.s || spaceKey(x) === fc.s) && (!fc.p || projKey(x) === fc.p));
-    const reviewGroups = this.suggestionGroups(reviewProjects);
+    const reviewGroups = this.suggestionGroups(projects);
     const reviewCount = reviewGroups.reduce((sum, group) => sum + group.ids.length, 0);
     const agentLens = showAgents ? this.agentLensItems(fc, curProj, q) : null;
     const agentsToggle = h_flex().id("agents-lens-toggle").h(24).px(8).rounded(6).flex_none().items_center().gap(5).cursor_pointer()
@@ -5122,9 +5184,8 @@ export default class TaskBoard extends View {
       .child(agentsToggle)
       .child(div().flex_1())
       .child(this.suggestionButton(t, reviewCount ? `Suggestions · ${reviewCount}` : "Suggestions", () => {
-        const only = reviewGroups.length === 1 ? reviewGroups[0] : null;
         openSingletonOverlay(this, "inbox", { mod: "task-board", kind: "dialog", frame: "none", width: 780, height: 0.78,
-          props: { inbox: reviewProjects, source: only ? { project: only.project, source: only.source } : null } });
+          props: { inbox: projects } });
       }, { tone: reviewCount ? "idle" : null }).id("review-suggestions"))
       .child(h_flex().id("newtask-toggle").h(24).px(9).rounded(6).flex_none().items_center().cursor_pointer()
         .text_size(11).font_semibold().text_color(t.accent_foreground).bg(t.accent)

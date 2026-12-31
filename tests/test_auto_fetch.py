@@ -593,6 +593,66 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual(self.entry()['matched'], 1)
         self.assertNotIn('matched', self.entry()['history'][0])
 
+    def test_run_now_scans_only_confirmed_source_before_due_and_preserves_schedule(self):
+        self.enable()
+        self.transport.return_value = first(item())
+        self.tick()
+        state = self.worker.load()
+        other = {**self.entry(), 'path': str(self.repo / 'other' / '.tasks.md'), 'next': self.now - 1}
+        state['sources']['unrelated'] = other
+        self.worker.save(state)
+        self.transport.reset_mock()
+        with patch.object(w.time, 'time', return_value=self.now - 300):
+            result = self.cli('run-now', 'test', URL, self.ref, str(self.conn))['sources']['test']
+        self.transport.assert_called_once()
+        self.assertEqual(result['next'], self.now)
+        self.assertEqual(result['matched'], 1)
+        self.assertEqual([r['trigger'] for r in result['history']], ['manual', 'automatic'])
+        latest = self.worker.load()
+        self.assertEqual(latest['sources']['unrelated'], other)
+        self.assertEqual(latest['heartbeat'], state['heartbeat'])
+        self.assertEqual(self.tasks.read_text(), self.text)
+
+    def test_run_now_respects_lock_and_rejects_a_changed_source_before_credentials(self):
+        self.enable()
+        with self.worker.locked(), self.assertRaisesRegex(w.Failure, 'busy'):
+            self.cli('run-now', 'test', URL, self.ref, str(self.conn))
+        self.tasks.write_text(self.text.replace(URL, URL + '9'))
+        with patch.object(w, 'token_for') as secret, self.assertRaisesRegex(w.Failure, 'approval-changed'):
+            self.cli('run-now', 'test', URL, self.ref, str(self.conn))
+        secret.assert_not_called()
+        self.transport.assert_not_called()
+
+    def test_failed_manual_scan_keeps_schedule_and_last_good_results(self):
+        self.enable()
+        self.transport.return_value = first(item())
+        self.tick()
+        before = self.status()
+        self.transport.side_effect = w.Failure('rate')
+        with patch.object(w.time, 'time', return_value=self.now - 300):
+            after = self.cli('run-now', 'test', URL, self.ref, str(self.conn))['sources']['test']
+        self.assertEqual(after['next'], before['next'])
+        self.assertEqual(after['suggestions'], before['suggestions'])
+        self.assertEqual(after['history'][0]['trigger'], 'manual')
+        self.assertEqual(after['history'][0]['error'], 'rate')
+
+    def test_worker_check_does_not_tick_or_read_tracker(self):
+        self.enable()
+        w.atomic(self.worker.script, Path(w.__file__).read_bytes())
+        old = self.worker.state.read_bytes()
+        self.assertIsNone(self.cli_check()['heartbeat'])
+        self.assertEqual(self.worker.state.read_bytes(), old)
+        with patch.object(w, 'scheduler_active', return_value=False), self.assertRaisesRegex(w.Failure, 'scheduler'):
+            self.cli_check()
+        w.atomic(self.worker.script, b'WORKER_VERSION = 2\nif')
+        with self.assertRaisesRegex(w.Failure, 'worker-check'):
+            self.cli_check()
+        self.transport.assert_not_called()
+
+    def cli_check(self):
+        with patch.object(w.Path, 'home', return_value=self.home):
+            return w.main(['check-worker'])
+
     def test_upgrade_preserves_script_location_approval_and_state_without_scheduler_changes(self):
         self.enable()
         self.transport.return_value = first(item())
@@ -607,10 +667,10 @@ class WorkerTest(unittest.TestCase):
             with self.worker.locked(), self.assertRaisesRegex(w.Failure, 'busy'):
                 w.main(['upgrade', code])
             with self.assertRaisesRegex(w.Failure, 'worker-upgrade'):
-                w.main(['upgrade', 'WORKER_VERSION = 2\nif'])
+                w.main(['upgrade', 'WORKER_VERSION = 3\nif'])
             self.assertEqual(self.worker.script.read_bytes(), old)
-            self.assertEqual(w.main(['upgrade', code])['workerVersion'], 2)
-            self.assertEqual(w.main(['upgrade', code])['workerVersion'], 2)
+            self.assertEqual(w.main(['upgrade', code])['workerVersion'], 3)
+            self.assertEqual(w.main(['upgrade', code])['workerVersion'], 3)
             scheduler_call.assert_not_called()
             self.assertEqual(self.worker.state.read_bytes(), state)
             self.assertEqual(self.worker.script.read_bytes(), code.encode())
@@ -721,6 +781,60 @@ class LinearPreviewTest(unittest.TestCase):
                                                  'state': {'name': {'in': ['Todo']}}, 'labels': {'some': {'name': {'in': ['Bug']}}}},
                                        'after': cursor})
         self.assertEqual(self.path.read_text(), self.text)
+
+    def test_manual_scan_persists_then_automatic_scan_updates_the_same_inbox(self):
+        home = self.path.parent.parent
+        worker = w.Worker(home)
+        args = [str(self.path), 'linear', self.url, self.ref, str(self.connections)]
+        self.graphql.side_effect = [self.scope, self.page([self.issue])] * 2
+        with patch.object(w.Path, 'home', return_value=home):
+            result = w.main(['run-now', *args])['sources']['linear']
+            self.assertIsNone(result['next'])
+            self.assertEqual(result['history'][0]['trigger'], 'manual')
+            self.assertEqual(w.main(['inbox', args[0]])['sources']['linear']['ids'], ['HD-42'])
+            self.assertFalse(worker.script.exists())
+            w.atomic(worker.script, b'WORKER_VERSION = 2\n')
+            with patch.object(w, 'scheduler_active', return_value=True), patch.object(w.time, 'time', return_value=100):
+                with self.assertRaisesRegex(w.Failure, 'worker-upgrade'):
+                    w.main(['enable', *args])
+                w.atomic(worker.script, Path(w.__file__).read_bytes())
+                w.main(['enable', *args])
+                w.main(['tick'])
+            result = w.main(['status', args[0], 'linear'])['sources']['linear']
+            self.assertEqual(result['next'], 3700)
+            self.assertEqual([r['trigger'] for r in result['history']], ['automatic', 'manual'])
+            row = result['suggestions'][0]
+            w.main(['dismiss', args[0], 'linear', row['id'], row['fingerprint']])
+            self.assertEqual(w.main(['inbox', args[0]])['sources']['linear']['ids'], [])
+            w.main(['undo', args[0], 'linear', row['id'], row['fingerprint']])
+            self.assertEqual(w.main(['inbox', args[0]])['sources']['linear']['ids'], ['HD-42'])
+        self.assertEqual(self.path.read_text(), self.text)
+        self.assertEqual(self.graphql.call_count, 4)
+
+    def test_incomplete_scan_keeps_last_saved_suggestions(self):
+        home = self.path.parent.parent
+        args = [str(self.path), 'linear', self.url, self.ref, str(self.connections)]
+        self.graphql.side_effect = [self.scope, self.page([self.issue]), self.scope,
+                                    *(self.page([], str(n)) for n in range(w.PAGE_LIMIT))]
+        with patch.object(w.Path, 'home', return_value=home):
+            first = w.main(['run-now', *args])['sources']['linear']
+            second = w.main(['run-now', *args])['sources']['linear']
+        self.assertEqual(second['history'][0]['outcome'], 'incomplete')
+        self.assertEqual(second['suggestions'], first['suggestions'])
+        self.assertIsNone(second['next'])
+
+    def test_known_v2_can_upgrade_without_contacting_tracker(self):
+        worker = w.Worker(self.path.parent.parent)
+        old = b'WORKER_VERSION = 2\n'
+        w.atomic(worker.script, old)
+        worker.save({'version': 1, 'sources': {}})
+        state = worker.state.read_bytes()
+        with patch.object(w, 'V2_SCRIPT_SHA256', {w.hashlib.sha256(old).hexdigest()}), patch.object(w, 'call') as scheduler:
+            worker.upgrade(Path(w.__file__).read_text())
+        scheduler.assert_not_called()
+        self.graphql.assert_not_called()
+        self.assertEqual(worker.worker_version(), 3)
+        self.assertEqual(worker.state.read_bytes(), state)
 
     def test_wrong_workspace_or_inaccessible_team_never_reads_issues(self):
         for scope, error in (({**self.scope, 'organization': {'urlKey': 'different'}}, 'linear-workspace'),

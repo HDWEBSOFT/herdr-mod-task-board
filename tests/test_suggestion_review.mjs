@@ -7,9 +7,9 @@ const slice = (start, end) => source.slice(source.indexOf(start), source.indexOf
 const helpers = slice('const SOURCE_ID =', 'const MONDAY_PREVIEW_ERRORS') +
   slice('function clockTime(', '// Tooltips are') + slice('function sourceHeader(', 'function sourceIds(') + slice('function sourceIds(', 'function editSourceHeader(') +
   slice('function projectFolderName(', 'function parseTasks(') + slice('function parseTasks(', '// Timestamped audit lines');
-const { parseTasks, suggestionBacklog, linkedTasks, remoteUrl, suggestionGroups, suggestionUrl, trackerLinkKey, LINEAR_TEAM,
+const { parseTasks, suggestionBacklog, linkedTasks, remoteUrl, suggestionGroups, suggestionUrl, trackerLinkKey, sourceProvider, sourceItemKey, LINEAR_TEAM,
   projectDisplayName, projectOptionLabel, editProjectNameHeader, sourceHeader } = new Function('URL', `${helpers}
-return { parseTasks, suggestionBacklog, linkedTasks, remoteUrl, suggestionUrl, trackerLinkKey, LINEAR_TEAM, projectDisplayName,
+return { parseTasks, suggestionBacklog, linkedTasks, remoteUrl, suggestionUrl, trackerLinkKey, sourceProvider, sourceItemKey, LINEAR_TEAM, projectDisplayName,
   projectOptionLabel, editProjectNameHeader, sourceHeader,
   suggestionGroups: ({${slice('  suggestionGroups(projects)', '  openSuggestionSource(project, source, cx)')}}).suggestionGroups };`)(URL);
 const board = 'https://example.monday.com/boards/123';
@@ -217,36 +217,47 @@ test('Add source is hidden in Suggestions and Run history views', () => {
   assert.match(footer, /!history && !suggestions && !s\.matchDetails/);
 });
 
-test('Suggestions inbox groups sources by project and opens the selected source', () => {
-  const first = {name: 'Project A', machine: 'mac'};
-  const second = {name: 'Project B'};
-  const source = (id) => ({id, values: {source: board}});
-  const groups = [
-    {project: first, source: source('alpha'), ids: ['1', '2']},
-    {project: first, source: source('beta'), ids: ['3']},
-    {project: second, source: source('gamma'), ids: ['4']},
-  ];
-  const labels = [], actions = [];
-  const widget = () => new Proxy({}, {get: (_target, key) => (...args) => {
+test('Suggestions opens a general review and keeps the source filter while reviewing', () => {
+  const first = {name:'Project A', machine:'mac', root:'/a', meta:{'suggest-source-alpha':board}};
+  const second = {name:'Project B', machine:'linux', root:'/b', meta:{'suggest-source-alpha':'https://linear.app/demo/team/HD/all'}};
+  const groups = [{project:first, source:{id:'alpha'}, ids:['1', '2']}];
+  const labels = [], actions = new Map(), opened = [];
+  const proxy = new Proxy({}, {get: (_target, key) => (...args) => {
     if (key === 'child' && typeof args[0] === 'string') labels.push(args[0]);
     if (key === 'when' && args[0]) args[1](proxy);
     return proxy;
   }});
-  const proxy = widget();
-  const view = new Function('v_flex', 'h_flex', 'div', 'svg', 'MONDAY_BOARD',
+  const view = new Function('v_flex', 'h_flex', 'div', 'svg', 'sourceProvider', 'sourceSettings',
     `return ({${slice('  inboxView(t)', '  async autoFetchRequest')}}).inboxView;`)(
-    () => proxy, () => proxy, () => proxy, () => proxy, /monday\.com/);
-  const selected = [];
-  const owner = {inboxState: new Map(), suggestionGroups: () => groups,
-    suggestionButton: (_theme, label, action) => {actions.push({label, action}); return proxy;},
-    openSuggestionSource: (...args) => selected.push(args)};
+    () => proxy, () => proxy, () => proxy, () => proxy, sourceProvider,
+    (meta) => [{id:'alpha', values:{source:meta['suggest-source-alpha']}}]);
+  let filter, embedded;
+  const owner = {inboxProjects:[first, second], inboxState:new Map(), suggestionGroups:() => groups,
+    filterDD: (_t, _kind, label, _active, items, pick) => { filter = {label, items, pick}; return proxy; },
+    suggestionButton: (_t, label, action) => {actions.set(label, action); return proxy;},
+    openSuggestionSource(project, source) { opened.push([project, source]); this.sourceSetup = {autoFetch:{}}; },
+    sourceSetupView(_t, state, review) { embedded = [state, review]; return proxy; }};
+  const cx = {notify() {}};
   view.call(owner, {});
-  assert.equal(labels.filter((label) => label === first.name).length, 1);
-  assert.equal(labels.filter((label) => label === 'Monday').length, 3);
-  assert.ok(labels.includes('4 ready to review · 3 sources'));
-  assert.deepEqual(actions.slice(2).map(({label}) => label), ['Review · 2', 'Review · 1', 'Review · 1']);
-  actions[3].action(null);
-  assert.deepEqual(selected[0], [first, groups[1].source, null]);
+  assert.equal(filter.label, 'All sources');
+  assert.equal(new Set(filter.items.map(({key}) => key)).size, 3);
+  assert.ok(labels.includes('2 ready to review · 2 configured sources'));
+  assert.ok(labels.includes('No saved suggestions'));
+  assert.deepEqual(opened, []);
+  actions.get('Review · 2')(cx);
+  view.call(owner, {});
+  assert.equal(filter.label, 'Monday · alpha · Project A');
+  assert.equal(opened[0][0], first);
+  assert.deepEqual(embedded, [owner.sourceSetup, true]);
+  filter.pick(filter.items[2].key, cx);
+  view.call(owner, {});
+  assert.equal(filter.label, 'Linear · alpha · Project B');
+  assert.equal(opened.at(-1)[0], second);
+  assert.deepEqual(embedded, [owner.sourceSetup, true]);
+  filter.pick(null, cx);
+  view.call(owner, {});
+  assert.equal(filter.label, 'All sources');
+  assert.match(source, /props: \{ inbox: projects \}/);
 });
 
 test('Linear team URLs infer scope and deduplicate issue URLs with different slugs', () => {
@@ -254,6 +265,8 @@ test('Linear team URLs infer scope and deduplicate issue URLs with different slu
   const issue = {id:'HD-42', url:'https://linear.app/demo-workspace/issue/HD-42/new-title', name:'New title'};
   assert.deepEqual(LINEAR_TEAM.exec(team).slice(1), ['demo-workspace', 'HD']);
   assert.equal(suggestionUrl(team, issue), issue.url);
+  assert.equal(sourceItemKey(team, 'HD-42'), trackerLinkKey(issue.url));
+  assert.equal(sourceItemKey(team, 'OTHER-42'), null);
   assert.equal(suggestionUrl(team.replace('/HD/', '/OTHER/'), issue), null);
   assert.equal(suggestionUrl(team.replace('demo-workspace', 'other'), issue), null);
   assert.equal(LINEAR_TEAM.test(team + '?view=1'), false);
@@ -289,4 +302,37 @@ test('Linear Preview uses the saved source on the project machine and puts unlin
   assert.equal(state.preview.linked, 1);
   assert.deepEqual(state.preview.items.map((item) => [item.id, item.linked]), [['HD-43', undefined], ['HD-42', 'Previous']]);
   assert.equal(state.preview.more, true);
+});
+
+test('Linear Run now confirms one source without enabling its schedule', () => {
+  const actions = new Map(), calls = [];
+  const widget = new Proxy({}, {get: (_target, key) => (...args) => {
+    if (key === 'when' && args[0]) args[1](widget);
+    return widget;
+  }});
+  const row = new Function('v_flex', 'h_flex', 'div', 'sourceProvider',
+    `return ({${slice('  autoFetchSourceRow(t, s, source)', '  loadSourceSetup(s, cx)')}}).autoFetchSourceRow;`)(
+    () => widget, () => widget, () => widget, sourceProvider);
+  const owner = {
+    autoFetchButton: (_theme, label, click, disabled) => { if (!disabled) actions.set(label, click); return widget; },
+    autoFetchCommand: (...args) => calls.push(args),
+  };
+  const ref = `env-${'a'.repeat(64)}`;
+  const url = 'https://linear.app/fixture/team/HD/all';
+  const item = {id:'one', values:{source:url, connection:ref}};
+  const state = {result:{active:true, installed:true, workerVersion:2, sources:{}}};
+  const setup = {autoFetch:state, path:'/repo/.tasks.md', machine:'fixture'};
+  const cx = {notify() {}};
+  const render = () => { actions.clear(); row.call(owner, {}, setup, item); };
+  render();
+  assert.equal(actions.has('Enable auto fetch'), false);
+  actions.get('Run now')(cx);
+  assert.equal(calls.length, 0);
+  render();
+  actions.get('Confirm run')(cx);
+  assert.deepEqual(calls, [['fixture', state, cx, 'run-now', [setup.path, 'one', url, ref, '']]]);
+  state.confirm = null;
+  state.result.workerVersion = 3;
+  render();
+  assert.ok(actions.has('Enable auto fetch'));
 });

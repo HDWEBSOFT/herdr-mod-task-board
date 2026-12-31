@@ -17,9 +17,15 @@ if os.name == 'posix':
     import fcntl
 
 LABEL = 'dev.herdr.taskboard-autofetch'
-WORKER_VERSION = 2
+WORKER_VERSION = 3
 # The released v1 script has no version marker; do not replace an unknown script at that path.
 V1_SCRIPT_SHA256 = 'e8b6ebc75ffc99a9dbd46f9f931d1a74f66f0627e0f97be7f78a2e506679b44e'
+V2_SCRIPT_SHA256 = {
+    '0ffa0775f9c9243fda49d46c0686bb719f4f0af5be7a7cfe261314f343834c2a',
+    '61bc2a5fb962fc1c8cef679d1e5f3a62ba255c00289e56659e19441ed988cdae',
+    '65f2ac4a2f59dffbbbc828a18e789ccab6f558e2eb49d7a82a5b94ea8e6b6f61',
+    '4fe0093e1900b965e97743ae56ad1ed171b8f88088efb2d056f081f014551dda',
+}
 STATE_LIMIT = 4 << 20
 STATUS_LIMIT = 1 << 20
 DISMISSAL_LIMIT = 2000
@@ -111,20 +117,25 @@ def source(meta, key):
     url = meta.get(f'suggest-source-{key}', '')
     ref = meta.get(f'suggest-connection-{key}', '')
     interval = meta.get(f'suggest-interval-{key}', '1h')
-    if not BOARD.fullmatch(url) or not REF.fullmatch(ref) or not re.fullmatch(r'[1-9][0-9]{0,8}[mhd]', interval):
+    if not (BOARD.fullmatch(url) or LINEAR_TEAM.fullmatch(url)) or not REF.fullmatch(ref) or not re.fullmatch(r'[1-9][0-9]{0,8}[mhd]', interval):
         raise Failure('invalid-source')
     seconds = int(interval[:-1]) * {'m': 60, 'h': 3600, 'd': 86400}[interval[-1]]
     filters = [[v.strip() for v in meta.get(f'suggest-{kind}-{key}', '').split(',') if v.strip()]
                for kind in ('statuses', 'labels')]
-    column = meta.get(f'suggest-status-column-{key}', '')
+    column = meta.get(f'suggest-status-column-{key}', '') if BOARD.fullmatch(url) else ''
     if column and not COLUMN.fullmatch(column):
         raise Failure('invalid-source')
     return url, ref, seconds, filters, column
 
 
 def linked_ids(text, url):
-    host, board_id = BOARD.fullmatch(url).groups()
-    prefix = f'https://{host.lower()}/boards/{board_id}/pulses/'
+    linear = LINEAR_TEAM.fullmatch(url)
+    if linear:
+        workspace, team = linear.groups()
+        prefix = f'https://linear.app/{workspace.lower()}/issue/'
+    else:
+        host, board_id = BOARD.fullmatch(url).groups()
+        prefix = f'https://{host.lower()}/boards/{board_id}/pulses/'
     links = set()
     meta = None
     in_column = False
@@ -135,7 +146,11 @@ def linked_ids(text, url):
                 continue
             ident = meta.get('remote-id', '')
             ref = re.split(r'[?#]', meta.get('remote-ref', ''), maxsplit=1)[0].rstrip('/').lower()
-            if meta.get('remote-provider') == 'monday' and ITEM.fullmatch(ident) and ref == prefix + ident:
+            if linear and meta.get('remote-provider') == 'linear':
+                code = ref.removeprefix(prefix).split('/', 1)[0]
+                if ref.startswith(prefix) and code == ident.lower() and re.fullmatch(re.escape(team.lower()) + r'-[0-9]+', code):
+                    links.add(code.upper())
+            if not linear and meta.get('remote-provider') == 'monday' and ITEM.fullmatch(ident) and ref == prefix + ident:
                 links.add(ident)
         if re.match(r'^##\s+', line):
             in_column = True
@@ -202,7 +217,6 @@ def linear_preview(path, key, url, ref, connections):
     team_link = LINEAR_TEAM.fullmatch(url)
     if not team_link or not SOURCE.fullmatch(key) or len(key) > 48 or not REF.fullmatch(ref):
         raise Failure('invalid-source')
-    workspace, team_key = team_link.groups()
     path = Path(path)
 
     def settings():
@@ -212,12 +226,22 @@ def linear_preview(path, key, url, ref, connections):
         return [[v.strip() for v in meta.get(f'suggest-{kind}-{key}', '').split(',') if v.strip()]
                 for kind in ('statuses', 'labels')]
 
-    statuses, labels = settings()
+    filters = settings()
     token = token_for(path, key, url, ref, connections, 'LINEAR_API_KEY')
 
-    def request(query, variables):
-        if settings() != [statuses, labels]:
+    def unchanged():
+        if settings() != filters:
             raise Failure('config-changed')
+
+    return linear_items(url, token, filters, unchanged, 3)
+
+
+def linear_items(url, token, filters, unchanged, pages):
+    workspace, team_key = LINEAR_TEAM.fullmatch(url).groups()
+    statuses, labels = filters
+
+    def request(query, variables):
+        unchanged()
         return graphql('api.linear.app', '/graphql', token, query, variables, {})
 
     scope = request('''query TaskBoardLinearScope($key: String!) {
@@ -248,7 +272,7 @@ def linear_preview(path, key, url, ref, connections):
 
     items, cursors, seen = [], set(), set()
     after = None
-    for _ in range(3):
+    for _ in range(pages):
         page = request(query, {'filter': filters, 'after': after})['issues']
         if len(page['nodes']) > 25:
             raise Failure('api')
@@ -263,7 +287,7 @@ def linear_preview(path, key, url, ref, connections):
             status = issue['state']['name']
             if statuses and status not in statuses:
                 raise Failure('api')
-            items.append({'id': code, 'url': link, 'name': clean(issue['title']),
+            items.append({'id': code.upper(), 'url': link, 'name': clean(issue['title']),
                           'status': clean(status), 'statuses': [clean(status)],
                           'labels': [clean(label['name']) for label in issue['labels']['nodes'][:10]]})
         more = page['pageInfo']['hasNextPage']
@@ -273,8 +297,7 @@ def linear_preview(path, key, url, ref, connections):
         if not isinstance(after, str) or not after or len(after) > 4096 or after in cursors:
             raise Failure('api')
         cursors.add(after)
-    if settings() != [statuses, labels]:
-        raise Failure('config-changed')
+    unchanged()
     return {'items': items, 'more': more}
 
 
@@ -472,7 +495,7 @@ class Worker:
             compile(code, str(self.script), 'exec')
         except (OSError, ValueError, SyntaxError, Failure) as exc:
             raise Failure('worker-upgrade') from exc
-        if hashlib.sha256(installed_code.encode()).hexdigest() != V1_SCRIPT_SHA256:
+        if hashlib.sha256(installed_code.encode()).hexdigest() not in V2_SCRIPT_SHA256 | {V1_SCRIPT_SHA256}:
             raise Failure('worker-upgrade')
         self.load()  # Check state can be read before changing the script the scheduler runs.
         atomic(self.script, data)
@@ -480,6 +503,18 @@ class Worker:
     def enable(self, path, key, expected_url, expected_ref, connections):
         if not self.script.is_file() or not scheduler_active(self):
             raise Failure('not-installed')
+        if LINEAR_TEAM.fullmatch(expected_url) and self.worker_version() != WORKER_VERSION:
+            raise Failure('worker-upgrade')
+        state, entry = self.source_entry(path, key, expected_url, expected_ref, connections)
+        if entry.get('next') is not None and not entry.get('paused'):
+            return
+        entry.pop('paused', None)
+        if entry.get('error') == 'approval-changed':
+            entry.update(error=None, reviewAt=None)
+        entry['next'] = int(time.time())
+        self.save(state)
+
+    def source_entry(self, path, key, expected_url, expected_ref, connections, manual=False):
         url, ref, *_ = source(project_meta(read_tasks(path)), key)
         if (url, ref) != (expected_url, expected_ref) or not connections.is_absolute():
             raise Failure('approval-changed')
@@ -491,18 +526,31 @@ class Worker:
         identity = {'path': str(path), 'key': key, 'url': url, 'ref': ref,
                     'repo': str(path.parent.resolve()), 'connections': str(connections)}
         if all(previous.get(k) == v for k, v in identity.items()):
-            if not previous.get('paused') and previous.get('next') is not None:
-                return
             entry = previous
-            entry.pop('paused', None)
-            if entry.get('error') == 'approval-changed':
-                entry['error'] = None
-                entry['reviewAt'] = None
         else:
+            if manual and previous.get('next') is not None:
+                raise Failure('approval-changed')
             entry = {**identity, 'history': previous.get('history', []), 'matchHistory': previous.get('matchHistory', {})}
-        entry['next'] = int(time.time())
         state['sources'][ident] = entry
-        self.save(state)
+        return state, entry
+
+    def check(self):
+        if not self.script.is_file():
+            raise Failure('not-installed')
+        code = private_read(self.script, SCRIPT_LIMIT, mask=0o022)
+        if not self.worker_version():
+            raise Failure('worker-upgrade')
+        try:
+            compile(code, str(self.script), 'exec')
+            self.load()
+        except (OSError, ValueError, SyntaxError, AttributeError, Failure) as exc:
+            raise Failure('worker-check') from exc
+        if not scheduler_active(self):
+            raise Failure('scheduler')
+
+    def run_now(self, path, key, url, ref, connections, now):
+        state, entry = self.source_entry(Path(path), key, url, ref, connections, manual=True)
+        self.scan(state, entry, now, 'manual')
 
     def tick(self, now):
         state = self.load()
@@ -513,13 +561,15 @@ class Worker:
                      key=lambda e: e['next'])
         if not due:
             return
-        entry = due[0]
+        self.scan(state, due[0], now, 'automatic')
+
+    def scan(self, state, entry, now, trigger):
         path, key = Path(entry['path']), entry['key']
         # A pause/resume can start two attempts in the same second; do not overwrite run evidence.
         while any(run['at'] == now for run in entry.get('history', [])):
             now += 1
         entry['attempt'] = now
-        run = {'at': now, 'trigger': 'automatic'}
+        run = {'at': now, 'trigger': trigger}
         interval = 3600
         try:
             def read_approved():
@@ -532,7 +582,8 @@ class Worker:
             _, config = read_approved()
             url, ref, interval, filters, column = config
             connections = Path(entry['connections'])
-            token = token_for(path, key, url, ref, connections)
+            linear = LINEAR_TEAM.fullmatch(url)
+            token = token_for(path, key, url, ref, connections, 'LINEAR_API_KEY' if linear else 'MONDAY_API_TOKEN')
 
             def unchanged():
                 text, latest = read_approved()
@@ -542,7 +593,20 @@ class Worker:
                 connection_entry(path, key, url, ref, connections)
                 return text
             binding = [str(path), key, url, ref, entry['repo'], entry['connections']]
-            current, rows, columns, primary = snapshot(url, token, filters, column, binding, unchanged)
+            if linear:
+                result = linear_items(url, token, filters, unchanged, PAGE_LIMIT)
+                if result['more']:
+                    raise Failure('incomplete')
+                rows = {}
+                current = {}
+                for item in result['items']:
+                    ident = item['id']
+                    fp = digest([binding, ident, item['name'], item['status'], sorted(item['labels'])])
+                    rows[ident] = dict(item, fingerprint=fp)
+                    current[ident] = fp
+                columns, primary = [], None
+            else:
+                current, rows, columns, primary = snapshot(url, token, filters, column, binding, unchanged)
             links = linked_ids(unchanged(), url)
             filter_hash = digest(filters)
             previous = entry.get('baseline') if entry.get('filters') == filter_hash else None
@@ -584,7 +648,7 @@ class Worker:
         entry['history'] = [run, *entry.get('history', [])][:RUN_HISTORY_LIMIT]
         if entry['error'] == 'approval-changed':
             entry['next'] = None
-        else:
+        elif trigger == 'automatic':
             entry['next'] = now + max(interval, 900 if entry['error'] == 'rate' else 60)
         try:
             self.save(state)
@@ -592,9 +656,13 @@ class Worker:
             if str(exc) != 'state-limit':
                 raise
             state = self.load()
-            entry = state['sources'][digest([str(path), key])]
-            error = {'at': now, 'trigger': 'automatic', 'outcome': 'error', 'error': 'state-limit'}
-            entry.update(attempt=now, next=now + max(interval, 60), error='state-limit',
+            entry = state['sources'].get(digest([str(path), key]))
+            if entry is None:
+                raise
+            error = {'at': now, 'trigger': trigger, 'outcome': 'error', 'error': 'state-limit'}
+            if trigger == 'automatic':
+                entry['next'] = now + max(interval, 60)
+            entry.update(attempt=now, error='state-limit',
                          history=[error, *entry.get('history', [])][:RUN_HISTORY_LIMIT])
             self.save(state)
 
@@ -690,7 +758,10 @@ class Worker:
         meta = project_meta(text)
         items = []
         for entry in entries:
-            host, board = BOARD.fullmatch(entry['url']).groups()
+            board_match = BOARD.fullmatch(entry['url'])
+            if not board_match:
+                continue
+            host, board = board_match.groups()
             if ref != f'https://{host.lower()}/boards/{board}/pulses/{ident}' or ident not in linked_ids(text, entry['url']):
                 continue
             try:
@@ -702,7 +773,7 @@ class Worker:
         return {'item': item, 'stale': item is None or item['stale']}
 
     def decide(self, path, key, ident, fingerprint, undo):
-        if not ITEM.fullmatch(ident) or not re.fullmatch(r'[a-f0-9]{64}', fingerprint):
+        if not re.fullmatch(r'[a-f0-9]{64}', fingerprint):
             raise Failure('stale-suggestion')
         state = self.load()
         entry = state['sources'].get(digest([path, key]))
@@ -859,12 +930,18 @@ def main(args):
         elif action in ('dismiss', 'undo'):
             worker.decide(*params, undo=action == 'undo')
             return {}
+        elif action == 'check-worker':
+            worker.check()
+        elif action == 'run-now':
+            path, key, url, ref, connections = params
+            directory = Path(connections) if connections else worker.home / '.config/herdr-app/taskboard/connections'
+            worker.run_now(path, key, url, ref, directory, now=int(time.time()))
         elif action == 'tick':
             worker.tick(int(time.time()))
             return {}
         else:
             raise Failure('action')
-    return worker.status(params[0] if action in ('enable', 'disable') else None)
+    return worker.status(params[0] if action in ('enable', 'disable', 'run-now') else None)
 
 
 if __name__ == '__main__':
