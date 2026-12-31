@@ -115,14 +115,16 @@ your layout's section in `keys.json`.
 
 ## Getting projects onto the board
 
-Open the **⚙ Setup** panel in the board's header — it walks you through all
-three ways, with copy buttons:
+Open the **⚙ Setup** panel in the board's header. It has three tabs —
+**Projects** (tracked and untracked projects), **Sources** (per-project
+suggestion sources) and **Automation** (per-machine auto fetch). Long
+instructions with copy buttons live behind the **Setup guide →** link:
 
 1. **Fastest: paste a prompt.** Copy the ready-made prompt into any agent
    working in a project. It carries the whole format in compressed form —
    the agent starts tracking immediately, zero setup.
 2. **One-click per project.** Untracked projects (git repos your terminals
-   are sitting in) are listed in the same panel. Click **＋ install** and
+   are sitting in) are listed on the **Projects** tab. Click **＋ install** and
    the board, in order: writes the spec onto that machine (if missing), adds
    the tracking instruction to the machine's **global** agent configs —
    `~/.pi/agent/AGENTS.md` and `~/.claude/CLAUDE.md`, whichever homes exist —
@@ -147,8 +149,8 @@ care either way.
 
 ## Suggestion source settings
 
-In **Setup → Tracked projects**, select **Set up** under **Sources** on a
-project with no sources, or select its configured source count to manage them.
+On Setup's **Sources** tab, select a project — **Set up** when it has no
+sources, or its configured source count to manage them.
 The editor shows the machine and exact `.tasks.md` path before you save.
 Add, edit, or remove each source by its ID. Enter a clean HTTPS project URL,
 optional status/label filters, and a scan interval (default: one hour).
@@ -227,7 +229,7 @@ not write anything or use AI. To save matches, confirm **Run now** or enable
 
 ### Auto fetch (opt-in)
 
-In **Setup → Auto fetch**, refresh the machine status, then confirm **Install**
+On Setup's **Automation** tab, refresh the machine status, then confirm **Install**
 for the project machine. This sets up one user timer per machine account:
 `launchd` on macOS or `systemd --user` on Linux, with Python 3.9 or later.
 The user's scheduler must be running; closing the Herdr window does not stop
@@ -243,7 +245,8 @@ checks report new or changed matches and matches that disappeared. A check
 is limited to 10 pages (500 active Monday items or 250 matching Linear issues); if it is incomplete or fails, it
 keeps the last good result instead of reporting no changes. **Run history**
 shows the latest 30 scheduled and manual attempts per source, newest first, with item
-counts or a short error. Preview runs are not recorded. Pausing keeps the
+counts or a short error. It is read-only evidence — nothing there edits the
+source or the schedule. Preview runs are not recorded. Pausing keeps the
 history; uninstalling clears it along with approvals.
 
 **Run now** scans and saves matches for one source after confirmation, even
@@ -261,10 +264,13 @@ item fingerprints and up to 50 candidate IDs and titles on the project machine;
 run history contains no titles or tokens.
 
 Use **Suggestions**, next to **New task** in the board header, to open the
-shared review across tracked projects. **All sources** shows each configured
-source; select one in the source filter to review it without leaving the
-modal. Both Monday and Linear saved matches appear in the pending count.
-Refresh loads saved suggestions only. **Dismiss** hides that version; **Undo** restores it. A change to the
+review inbox. It lists pending items grouped by project — you see titles
+before choosing a source. The inbox follows the board's machine, workspace
+and project filters; the source filter narrows the list further without
+leaving the modal. Both Monday and Linear saved matches appear in the
+pending count. Select an item to review its details, then **Add to Backlog**,
+**Add to Next** or **Dismiss**. Refresh loads saved suggestions only.
+**Dismiss** hides that version; **Undo** restores it. A change to the
 title, status or labels can bring the item back. Already linked items don't add
 to the pending count. **Run history → View matches** shows retained match IDs
 and their current local columns. Completed runs show checked, matched, and

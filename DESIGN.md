@@ -281,6 +281,34 @@ locally and does not send the task file or prompt to the tracker. This checks
 connection and filters, not AI relevance. It neither stores results nor
 writes to either system.
 
+## Setup is configuration, not documentation — the inbox is item-first
+
+Setup once mixed onboarding tutorials, project administration, per-machine
+worker control and a seven-step automation explainer in one scrolling page.
+Users could not tell text (content) from document (reference) from data
+(operations). The redesign separates them: three tabs — **Projects**
+(which projects are tracked, install/uninstall), **Sources** (per-project
+suggestion sources, entered project-first), **Automation** (per-machine
+auto fetch status and worker control). Everything long-form — the paste-a-
+prompt block, global/per-project snippets, the auto-fetch explanation —
+moves behind one **Guide** link inside the modal. The maintenance rule: a
+tab answers an operational question ("what is tracked?", "what reads this
+project?", "is the worker alive?"); prose that teaches belongs in the
+Guide, not in a tab. New setup features pick a tab; they don't grow prose
+inside one.
+
+Suggestions review follows the same separation. The inbox is item-first:
+opening it lists pending tracker items grouped by project, because the
+reviewer's question is "is this worth my time?", not "which source do I
+manage?". Source management stays in Setup; the inbox only links to it
+("Set up a source") when nothing is configured. The inbox scope follows
+the board's machine/workspace/project filters — attention filtering (§6)
+applies to suggestions too — while text search, type and priority do not:
+those filter tasks, not suggestions. Run history is read-only evidence of
+past scans; it shows counts and errors but offers no configuration
+actions, because evidence and configuration answer different questions
+and mixing them made both harder to trust.
+
 ## 11. Deferred and rejected
 
 Deferred (revisit with real usage): stop button for running agents, agent

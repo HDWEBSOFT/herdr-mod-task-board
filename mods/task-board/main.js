@@ -4221,7 +4221,7 @@ export default class TaskBoard extends View {
         .child(div().font_semibold().text_color(t.foreground).child("Auto fetch"))
         .child(div().flex_none().text_size(10.5).text_color(t.muted).cursor_pointer()
           .hover((el) => el.text_color(t.accent))
-          .on_click((e, cx) => { cx.stop_propagation(); this.autoFetchHelp = true; cx.notify(); })
+          .on_click((e, cx) => { cx.stop_propagation(); this.setupGuide = true; cx.notify(); })
           .child("How it works?")))
       .child(div().text_size(11).text_color(t.muted).child("Install once per machine. No source is enabled until you approve it in Sources."))
       .children(machines.map((machine) => {
@@ -4937,33 +4937,6 @@ export default class TaskBoard extends View {
 
   setupView(t) {
     if (this.sourceSetup) return this.sourceSetupView(t, this.sourceSetup);
-    if (this.autoFetchHelp) return div().size_full().bg(t.background).p(16).rounded(10).border(1).border_color(t.border)
-      .child(v_flex().size_full().gap(12)
-        .child(h_flex().gap(8).items_center()
-          .child(this.autoFetchButton(t, "Back to setup", (cx) => { this.autoFetchHelp = false; cx.notify(); }))
-          .child(div().font_semibold().text_color(t.foreground).child("How Auto fetch works")))
-        .child(v_flex().flex_1().min_h(0).gap(10).overflow_y_scrollbar().mode("hover")
-          .child(v_flex().flex_none().gap(5).p(10).rounded(6).border(1).border_color(t.border).bg(t.canvas)
-            .child(div().text_size(11).font_semibold().text_color(t.muted).child("What happens on each scheduled check"))
-            .children([
-              ["User timer wakes the worker", "On the project machine, even when Herdr is closed."],
-              ["Is a source approved and due?", "No: stop without contacting Monday."],
-              ["Read Monday → apply status and label filters", "Read active items. No AI or writes to Monday."],
-              ["Save run result → update Suggestions", "On error or incomplete scan: record the failure and keep the last good result."],
-              ["Human confirms → local Backlog", "Optional. Adds one local task with a link to Monday."],
-            ].flatMap(([title, body], i) => [
-              ...(i ? [div().self_center().text_size(11).text_color(t.dim).child("↓")] : []),
-              v_flex().gap(2).px(8).py(6).rounded(5).bg(t.raised)
-                .child(div().text_size(11.5).font_semibold().text_color(t.foreground).child(title))
-                .child(div().text_size(11).text_color(t.muted).child(body)),
-            ])))
-          .children([
-            ["Install once, approve each source", "Install sets up launchd on macOS or systemd --user on Linux. It does not open an agent or read Monday. In Sources, confirm Enable auto fetch for each source you want to read on its saved interval."],
-            ["Baseline and history", "The first complete scan saves a baseline. Later scans compare against it. Run history shows the last 30 scheduled and manual attempts. Preview only reads a sample and does not change the schedule or history."],
-            ["Review or stop", "Suggestions in the board header opens the pending list. Adding a task requires confirmation; Dismiss hides the same version. Pause stops future reads and keeps history. Uninstall removes the timer and clears approvals and history, but keeps tasks and connections."],
-          ].map(([title, body]) => v_flex().flex_none().gap(4).p(8).rounded(6).border(1).border_color(t.border).bg(t.canvas)
-            .child(div().text_size(12).font_semibold().text_color(t.foreground).child(title))
-            .child(div().text_size(11.5).text_color(t.muted).child(body))))));
     const close = (e, cx) => { cx.stop_propagation(); closeOverlay(props().overlay); };
     const tab = this.setupTab ?? "projects";
     const tabButton = (id, label) => h_flex().h(24).px(9).rounded(6).flex_none().items_center().cursor_pointer()
@@ -5044,7 +5017,7 @@ export default class TaskBoard extends View {
     return v_flex().flex_1().min_h(0).gap(10).px(2).overflow_y_scrollbar().mode("hover")
       .child(h_flex().gap(8).items_center().flex_none()
         .child(this.autoFetchButton(t, "← Back to setup", (cx) => { this.setupGuide = false; cx.notify(); }))
-        .child(div().font_semibold().text_color(t.foreground).child("Setup guide")))
+        .child(div().font_semibold().text_color(t.foreground).child("Guide — setup and automation")))
       .child(v_flex().gap(4).flex_none()
         .child(div().font_semibold().text_color(t.foreground).child("Fastest: paste a prompt"))
         .child(div().text_size(11.5).text_color(t.dim).child("Copy this into any agent working in a project — it starts tracking immediately, no setup."))
@@ -5057,10 +5030,28 @@ export default class TaskBoard extends View {
         .child(div().text_size(11.5).text_color(t.dim)
           .child("The spec file itself goes to ~/.config/herdr-app/tasks-md.md on each machine (Install already does this per project):"))
         .child(this.snippetBlock(t, SPEC_INSTALL_CMD, SPEC_INSTALL_CMD, 40)))
-      .child(v_flex().gap(4).flex_none().pb(8)
+      .child(v_flex().gap(4).flex_none()
         .child(div().font_semibold().text_color(t.foreground).child("Per project, manually"))
         .child(div().text_size(11.5).text_color(t.dim)
-          .child("Paste the same snippet into the project's AGENTS.md or CLAUDE.md. pi and Claude Code also read parent directories — one copy at your workspace root covers every project below it.")));
+          .child("Paste the same snippet into the project's AGENTS.md or CLAUDE.md. pi and Claude Code also read parent directories — one copy at your workspace root covers every project below it.")))
+      .child(v_flex().flex_none().gap(5).p(10).rounded(6).border(1).border_color(t.border).bg(t.canvas)
+        .child(div().text_size(12).font_semibold().text_color(t.foreground).child("Auto fetch — what the automation does"))
+        .child(div().text_size(11).text_color(t.muted).child("Opt-in. Install once per machine, then approve each source. Nothing is read until both steps are done."))
+        .children([
+          ["User timer wakes the worker", "On the project machine, even when Herdr is closed."],
+          ["Is a source approved and due?", "No: stop without contacting the tracker."],
+          ["Read tracker → apply status and label filters", "Read active items. No AI, no writes to the tracker."],
+          ["Save run result → update Suggestions", "On error or incomplete scan: record the failure and keep the last good result."],
+          ["Human confirms → local task", "Optional. Adding a task always requires confirmation; Dismiss hides that version, Undo restores it."],
+        ].flatMap(([title, body], i) => [
+          ...(i ? [div().self_center().text_size(11).text_color(t.dim).child("↓")] : []),
+          v_flex().gap(2).px(8).py(6).rounded(5).bg(t.raised)
+            .child(div().text_size(11.5).font_semibold().text_color(t.foreground).child(title))
+            .child(div().text_size(11).text_color(t.muted).child(body)),
+        ])))
+      .child(v_flex().flex_none().gap(4).p(8).rounded(6).border(1).border_color(t.border).bg(t.canvas).pb(8).mb(8)
+        .child(div().text_size(12).font_semibold().text_color(t.foreground).child("Baseline, history and stopping"))
+        .child(div().text_size(11.5).text_color(t.muted).child("The first complete scan saves a baseline; later scans compare against it. Run history keeps the last 30 scheduled and manual attempts — read-only evidence, edited nowhere. Preview reads a manual sample only and never schedules anything. Pause stops future reads and keeps history; uninstall removes the timer and clears approvals and history, but keeps tasks and connections.")));
   }
 
   setupProjectTable(t, projects, tracked) {
