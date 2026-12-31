@@ -5,9 +5,13 @@ import { test } from 'node:test';
 const source = fs.readFileSync(new URL('../mods/task-board/main.js', import.meta.url), 'utf8');
 const slice = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
 const helpers = slice('const SOURCE_ID =', 'const MONDAY_PREVIEW_ERRORS') +
-  slice('function clockTime(', '// Tooltips are') + slice('function sourceIds(', 'function editSourceHeader(') + slice('function parseTasks(', '// Timestamped audit lines');
-const { parseTasks, suggestionBacklog, linkedTasks, remoteUrl, suggestionGroups, suggestionUrl, trackerLinkKey, LINEAR_TEAM } = new Function('URL', `${helpers}
-return { parseTasks, suggestionBacklog, linkedTasks, remoteUrl, suggestionUrl, trackerLinkKey, LINEAR_TEAM, suggestionGroups: ({${slice('  suggestionGroups(projects)', '  openSuggestionSource(project, source, cx)')}}).suggestionGroups };`)(URL);
+  slice('function clockTime(', '// Tooltips are') + slice('function sourceHeader(', 'function sourceIds(') + slice('function sourceIds(', 'function editSourceHeader(') +
+  slice('function projectFolderName(', 'function parseTasks(') + slice('function parseTasks(', '// Timestamped audit lines');
+const { parseTasks, suggestionBacklog, linkedTasks, remoteUrl, suggestionGroups, suggestionUrl, trackerLinkKey, LINEAR_TEAM,
+  projectDisplayName, projectOptionLabel, editProjectNameHeader, sourceHeader } = new Function('URL', `${helpers}
+return { parseTasks, suggestionBacklog, linkedTasks, remoteUrl, suggestionUrl, trackerLinkKey, LINEAR_TEAM, projectDisplayName,
+  projectOptionLabel, editProjectNameHeader, sourceHeader,
+  suggestionGroups: ({${slice('  suggestionGroups(projects)', '  openSuggestionSource(project, source, cx)')}}).suggestionGroups };`)(URL);
 const board = 'https://example.monday.com/boards/123';
 const url = `${board}/pulses/42`;
 
@@ -29,6 +33,57 @@ test('import writes flat source metadata, preserves CRLF and refuses every linke
 test('only explicit HTTP(S) references are clickable', () => {
   for (const bad of ['javascript:alert(1)', 'https:foo.example', 'https://u:p@a.example', 'https://a.example/a b', 'file:///tmp/note']) assert.equal(remoteUrl(bad), null);
   assert.equal(remoteUrl(url), url);
+});
+
+test('project-name is a display override with the folder name as fallback', () => {
+  assert.equal(projectDisplayName({ 'project-name': '  Herdr   app  ' }, '/work/herdr-app'), 'Herdr app');
+  assert.equal(projectDisplayName({}, '/work/herdr-app'), 'herdr-app');
+  assert.equal(projectDisplayName({}, 'C:\\work\\herdr-app'), 'herdr-app');
+});
+
+test('project-name header edits preserve unrelated metadata and clear round-trips', () => {
+  const original = '# Tasks\n<!-- audit 2026-12-31 10:00 — deleted "Old" from Next by user -->\n- custom-key: keep me\n\n';
+  const added = editProjectNameHeader(original, ' Herdr   app ', '\n');
+  assert.equal(added, '# Tasks\n<!-- audit 2026-12-31 10:00 — deleted "Old" from Next by user -->\n- custom-key: keep me\n- project-name: Herdr app\n\n');
+  assert.equal(editProjectNameHeader(added, 'Herdr app', '\n'), added);
+  assert.equal(editProjectNameHeader(added, '', '\n'), original);
+  const duplicated = '# Tasks\n- project-name: Old\n- project-name: Older\n\n';
+  assert.equal(editProjectNameHeader(duplicated, 'New', '\n'), '# Tasks\n- project-name: New\n\n');
+  const crlf = editProjectNameHeader('# Tasks\r\n\r\n', 'Herdr app', '\r\n');
+  assert.equal(crlf, '# Tasks\r\n- project-name: Herdr app\r\n\r\n');
+  assert.equal(editProjectNameHeader(crlf, '', '\r\n'), '# Tasks\r\n\r\n');
+  assert.equal(editProjectNameHeader('', 'Herdr app', '\n'), '- project-name: Herdr app\n');
+});
+
+test('duplicate project labels gain the shortest unique path suffix', () => {
+  const a = { name: 'app', root: '/work/client-a/app' };
+  const b = { name: 'app', root: '/work/client-b/app' };
+  const c = { name: 'app', root: '/other/client-b/app' };
+  assert.equal(projectOptionLabel(a, [a, b]), 'app · client-a/app');
+  assert.equal(projectOptionLabel(b, [a, b]), 'app · client-b/app');
+  assert.equal(projectOptionLabel(b, [b, c]), 'app · work/client-b/app');
+  assert.equal(projectOptionLabel(c, [b, c]), 'app · other/client-b/app');
+  assert.equal(projectOptionLabel(a, [a, { name: 'app', root: '/work/client-a/app', machine: 'mac' }]), 'app');
+  assert.equal(projectOptionLabel({ name: 'app', root: '/app' }, [{ name: 'app', root: '/x/app' }]), 'app · /app');
+});
+
+test('project-name writes anchor only the header and first column boundary', async () => {
+  const method = slice('  async setProjectName(info, name)', '  // Task priority is metadata');
+  const setProjectName = new Function('readTextFile', 'hc', 'sourceHeader', 'editProjectNameHeader',
+    `return ({${method}}).setProjectName;`);
+  const text = '# Tasks\n\n## Doing\n\n### Existing\n- agent: keep\n';
+  const calls = [];
+  const setName = setProjectName(async () => text, async (args) => { calls.push(args); return { code: 0 }; }, sourceHeader, editProjectNameHeader);
+  const result = await setName({ root: '/repo', machine: null }, 'Herdr app');
+  assert.deepEqual(result, { ok: true, name: 'Herdr app' });
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].slice(0, 2), ['file', 'edit']);
+  assert.equal(calls[0].at(-1), '/repo/.tasks.md');
+  const oldText = calls[0].find((arg) => arg.startsWith('--old=')).slice(6);
+  const newText = calls[0].find((arg) => arg.startsWith('--new=')).slice(6);
+  assert.equal(oldText, '# Tasks\n\n## Doing\n');
+  assert.equal(newText, '# Tasks\n- project-name: Herdr app\n\n## Doing\n');
+  assert.ok(text.startsWith(oldText));
 });
 
 test('inbox counts unlinked, de-duplicated pending IDs only, scoped to the supplied projects', () => {

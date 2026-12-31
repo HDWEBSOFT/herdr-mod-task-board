@@ -17,12 +17,14 @@ need — `Cancelled` in particular is created the first time something is abando
 everything up to the next `###` or `##` heading.
 
 Before the first `##` column, optional `- key: value` lines are project
-metadata. Unknown keys are fine but ignored; preserve them verbatim when
-rewriting the file. Older files may carry a top-level `priority` line from the
-first version of that feature: preserve it too, but do not write new project
-priority there — priority is task metadata now. A board may use the legacy
-project value only as a fallback for old tasks that have no priority of their
-own.
+metadata. One known optional key is `project-name`: a display label for the
+project in TaskBoard. It never identifies the project — machine and root path
+do — and omitting or clearing it falls back to the folder name. Unknown keys
+are fine but ignored; preserve them verbatim when rewriting the file. Older
+files may carry a top-level `priority` line from the first version of that
+feature: preserve it too, but do not write new project priority there —
+priority is task metadata now. A board may use the legacy project value only
+as a fallback for old tasks that have no priority of their own.
 
 ```markdown
 # Tasks

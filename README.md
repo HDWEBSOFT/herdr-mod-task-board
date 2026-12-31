@@ -24,6 +24,12 @@ not a second board. TaskBoard does not look for `.tasks-md.md`.
   machine connected to your Herdr, merged into shared columns
   (Backlog · Next · Doing · Blocked · Done). Cascading machine → workspace →
   project filters, plus free-text search across titles, notes and subtasks.
+- **Project display names.** A project is still identified by its machine
+  and root path, but its label does not have to be the folder basename: the
+  pencil beside a tracked project in **⚙ Setup** writes an optional
+  `- project-name:` line into that project's `.tasks.md`. Clearing it falls
+  back to the folder name. When labels collide, project pickers add the
+  shortest unique path suffix; task-card tooltips carry the full root.
 - **Task priorities.** A task can carry `- priority:` metadata with one of
   four universal values: `critical`, `high`, `med` (the default) or `low`.
   Set it with the segmented control in the task detail or new-task dialog;
@@ -280,7 +286,10 @@ Every terminal in every space on every connected machine is a candidate: the
 board resolves each terminal's working directory to its git root and looks for
 `.tasks.md` there. Projects sharing a machine merge in the "All" view; remote
 files are read through the machine connection. Scanning is continuous (every
-5s) and cheap (fileless roots re-probe at most every 30s).
+5s) and cheap (fileless roots re-probe at most every 30s). The default project
+label is the root folder name; optional top-level `- project-name:` metadata in
+that project's own file overrides the label only, never the machine-plus-root
+identity used for filtering and writes.
 
 ## What it doesn't do
 

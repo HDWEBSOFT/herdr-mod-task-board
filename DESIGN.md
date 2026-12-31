@@ -187,6 +187,13 @@ in the assignment itself.
   coarser pick resetting the finer ones. A chip per project stopped scaling
   past one machine of spaces. The text search stays beside them because it
   answers a different question — task content, not project scope.
+- **Project names are labels, never identity.** Identity remains
+  machine plus resolved root path, because folder names collide across clients,
+  machines and clones. Optional top-level `project-name` metadata only changes
+  what the board displays; there is no reverse lookup, uniqueness rule or
+  migration. When display labels still collide, pickers add the shortest unique
+  path suffix as presentation context while writes and filters keep using the
+  real identity key.
 - **Task priority is task metadata, not scope.** A task may carry a
   `priority:` line in its own metadata: `critical`, `high`, `med` (default)
   or `low`. Those are the only four values; priority is independent of

@@ -404,6 +404,67 @@ function editSourceHeader(header, id, values, newline) {
   return header + gap + lines + newline;
 }
 
+function projectFolderName(root) {
+  return root.split(/[\\/]/).filter(Boolean).pop() ?? root;
+}
+
+function projectDisplayName(meta, root) {
+  const custom = typeof meta?.["project-name"] === "string" ? meta["project-name"].replace(/\s+/g, " ").trim() : "";
+  return custom || projectFolderName(root);
+}
+
+function rootSuffix(root, count) {
+  const parts = root.split(/[\\/]/).filter(Boolean);
+  return parts.slice(Math.max(0, parts.length - count)).join("/");
+}
+
+function projectOptionLabel(project, peers) {
+  const base = project.name ?? projectFolderName(project.root);
+  const same = (peers ?? []).filter((x) => x !== project && x.name === base && x.root !== project.root);
+  if (!same.length) return base;
+  const parts = project.root.split(/[\\/]/).filter(Boolean);
+  for (let count = 1; count <= parts.length; count++) {
+    const suffix = rootSuffix(project.root, count);
+    if (same.every((x) => rootSuffix(x.root, count) !== suffix)) return `${base} · ${suffix}`;
+  }
+  return `${base} · ${project.root.replace(/\\/g, "/")}`;
+}
+
+function editProjectNameHeader(header, name, newline) {
+  const value = String(name ?? "").replace(/\s+/g, " ").trim();
+  const lines = header.split(/\r?\n/);
+  let trailing = 0;
+  while (lines.length && lines[lines.length - 1] === "") {
+    trailing++;
+    lines.pop();
+  }
+  const metaLine = /^[\t ]*[-*][\t ]+project-name[\t ]*:\s*(.*)$/;
+  const found = [];
+  for (let i = 0; i < lines.length; i++) {
+    const match = metaLine.exec(lines[i]);
+    if (match) found.push([i, match[1].replace(/\s+/g, " ").trim()]);
+  }
+  if (!found.length && !value) return header;
+  if (found.length === 1 && found[0][1] === value) return header;
+  const target = value ? `- project-name: ${value}` : null;
+  let written = false;
+  const kept = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (!metaLine.test(lines[i])) {
+      kept.push(lines[i]);
+      continue;
+    }
+    if (!written && target) {
+      kept.push(target);
+      written = true;
+    }
+  }
+  if (!written && target) kept.push(target);
+  while (kept.length && kept[kept.length - 1] === "") kept.pop();
+  const out = kept.join(newline) + newline.repeat(trailing);
+  return target && !out.endsWith(newline) ? out + newline : out;
+}
+
 function parseTasks(text) {
   const columns = [];
   let col = null, task = null, metaZone = false;
@@ -821,6 +882,11 @@ export default class TaskBoard extends View {
       this.installState = {};
       this.autoFetch = new Map();
       this.copiedAt = {};
+      this.projectNameInput = InputState.new({ placeholder: "Project display name — blank uses folder" });
+      this.projectNameInput.on("submit", (_e, cx) => this.submitProjectNameEdit(cx));
+      this.projectNameEditing = null;
+      this.projectNameBusy = false;
+      this.projectNameError = null;
       this.handle = cx.focus_handle();
       for (const machine of autoFetchMachines(this.snap.projects)) {
         const state = {};
@@ -1008,7 +1074,8 @@ export default class TaskBoard extends View {
       }
       const root = cached.root;
       const pkey = `${ctx.machine}|${root}`;
-      const info = { machine: ctx.machine, root, isGit: cached.isGit, spaceName: ctx.spaceName, spaceId: ctx.spaceId, name: root.split("/").filter(Boolean).pop() ?? root };
+      const folderName = projectFolderName(root);
+      const info = { machine: ctx.machine, root, isGit: cached.isGit, spaceName: ctx.spaceName, spaceId: ctx.spaceId, name: folderName };
       const probe = this.probes.get(pkey);
       const nowMs = Date.now();
       if (probe?.missing && nowMs - probe.lastNull < 30000) {
@@ -1029,7 +1096,8 @@ export default class TaskBoard extends View {
         const m = line.trim().match(/^<!-- audit (\d{4}-\d{2}-\d{2} \d{2}:\d{2}) — deleted "(.*)" from (\S+) by user -->$/);
         if (m) deletions.push({ ts: m[1], title: m[2], col: m[3] });
       }
-      return { ...info, meta: parseProjectMeta(text), columns: parseTasks(text), deletions };
+      const meta = parseProjectMeta(text);
+      return { ...info, name: projectDisplayName(meta, root), meta, columns: parseTasks(text), deletions };
     }));
     // One project per machine|root: a repo reachable from several spaces is a
     // single project; its group is the alphabetically first space it appears in.
@@ -1469,7 +1537,9 @@ export default class TaskBoard extends View {
           .child(`overdue ${age(overdueMs)}`)))
         .when(task.subs.length > 0, (r) => r.child(div().flex_none().text_color(subsDone === task.subs.length ? t.done : t.dim)
           .child(`☑${subsDone}/${task.subs.length}`)))
-        .when(Boolean(place), (r) => r.child(div().min_w(0).truncate().text_color(t.dim).child(place)))
+        .when(Boolean(place), (r) => r.child(div().min_w(0).truncate().text_color(t.dim)
+          .tooltip(root ? `${place}\n${root}` : place)
+          .child(place)))
         .when(Boolean(doneTiming), (r) => r.child(doneTiming))
         .when(!doneTiming && Boolean(terminal), (r) => r.child(div().flex_1()))
         .when(Boolean(peekBtn), (r) => r.child(peekBtn))
@@ -1566,7 +1636,7 @@ export default class TaskBoard extends View {
       .child(h_flex().gap(8).items_center().flex_wrap()
         .when(pri !== "med", (el) => el.child(this.statusPill(t, PRIORITY_LABEL[pri], priColor, `Task priority: ${PRIORITY_LABEL[pri]}`)))
         .when(Boolean(badge), (el) => el.child(h_flex().h(18).items_center().flex_none().max_w(110).text_size(10).text_color(t.muted)
-          .border(1).border_color(t.border).rounded(4).px(5).tooltip(badge)
+          .border(1).border_color(t.border).rounded(4).px(5).tooltip(root ? `${badge}\n${root}` : badge)
           .child(div().min_w(0).truncate().child(badge))))
         .when(Boolean(chip), (el) => el.child(h_flex().flex_1().min_w(0).gap(4).items_center()
           .child(chip).when(Boolean(shell), (row) => row.child(shell))))
@@ -1634,6 +1704,7 @@ export default class TaskBoard extends View {
         .text_size(11).text_color(it.on ? t.foreground : t.muted)
         .when(it.on, (el) => el.bg(t.selected))
         .hover((x) => x.bg(t.hover))
+        .when(Boolean(it.tip), (el) => el.tooltip(it.tip))
         .on_click((_e, cx) => { cx.stop_propagation(); pick(it.key, cx); this.openDD = null; cx.notify(); })
         .when(Boolean(it.dot), (el) => el.child(div().flex_none().size(7).rounded_full().bg(it.dot)))
         .when(Boolean(it.icon), (el) => el.child(svg(`mods/task-board/${it.icon}.svg`).size(12).flex_none().text_color(it.iconColor ?? t.dim)))
@@ -2235,6 +2306,32 @@ export default class TaskBoard extends View {
     await this.writeRemote(machine, path, content, append);
   }
 
+  // project-name is a display override only: machine|root remains the identity.
+  // Like source settings, write through the exact header plus the first column
+  // boundary, so a concurrent task edit below it is preserved instead of clobbered.
+  async setProjectName(info, name) {
+    const clean = String(name ?? "").replace(/\s+/g, " ").trim();
+    if (clean.length > 120) return { error: "keep the project name under 120 characters" };
+    const path = `${info.root}/.tasks.md`;
+    let text;
+    try { text = await readTextFile(path, { on: info.machine ?? null }); } catch { text = null; }
+    if (text == null) return { error: ".tasks.md not found" };
+    const newline = text.includes("\r\n") ? "\r\n" : "\n";
+    const header = sourceHeader(text);
+    const nextHeader = editProjectNameHeader(header, clean, newline);
+    if (nextHeader === header) return { ok: true, name: clean };
+    const body = text.slice(header.length);
+    const boundary = body.slice(0, body.indexOf("\n") + 1) || body;
+    const args = ["file", "edit"];
+    if (info.machine) args.push("--on", info.machine);
+    args.push(`--old=${header + boundary}`, `--new=${nextHeader + boundary}`, path);
+    const r = await hc(args);
+    if (r?.code !== undefined && r.code !== 0) {
+      return { error: `project name write failed: ${(r.stderr ?? r.stdout ?? "").trim().slice(0, 120) || `exit ${r.code}`}` };
+    }
+    return { ok: true, name: clean };
+  }
+
   // Task priority is metadata in the task's own meta zone. Missing means med.
   // Writes use the smallest stable anchor that includes the task heading: a
   // concurrent edit elsewhere in the file is preserved, and an anchor that no
@@ -2625,13 +2722,13 @@ export default class TaskBoard extends View {
     const ntSpaces = [...new Set(inMach.map(mkS))].sort((a, b) => (ntSpaceNames.get(a) ?? "").localeCompare(ntSpaceNames.get(b) ?? ""));
     const ntSpaceItems = ntSpaces.map((s) => ({ key: s, label: ntSpaceNames.get(s) ?? s, hint: `${inMach.filter((x) => mkS(x) === s).length}`, on: selS === s }));
     const inSpace = inMach.filter((x) => mkS(x) === selS).sort(byName);
-    const ntProjItems = inSpace.map((x) => ({ key: mkP(x), label: `${x.name}${x.fresh ? " ✱" : ""}`, hint: x.fresh ? "new" : "", on: this.ntProject === mkP(x) }));
+    const ntProjItems = inSpace.map((x) => ({ key: mkP(x), label: `${projectOptionLabel(x, inSpace)}${x.fresh ? " ✱" : ""}`, hint: x.fresh ? "new" : "", tip: x.root, on: this.ntProject === mkP(x) }));
     const pickNtMachine = (m) => { const first = allPs.filter((x) => mkM(x) === m).sort(byName)[0]; if (first) pickProject(mkP(first)); };
     const pickNtSpace = (s) => { const first = inMach.filter((x) => mkS(x) === s).sort(byName)[0]; if (first) pickProject(mkP(first)); };
     const projectDDs = v_flex().flex_none().gap(4)
       .child(this.filterDD(t, "ntm", selM || "this computer", false, ntMachItems, (k) => pickNtMachine(k), 190))
       .child(this.filterDD(t, "nts", ntSpaceNames.get(selS) ?? "workspace", false, ntSpaceItems, (k) => pickNtSpace(k), 190))
-      .child(this.filterDD(t, "ntp", pj?.name ?? "project", true, ntProjItems, (k) => pickProject(k), 190));
+      .child(this.filterDD(t, "ntp", pj ? projectOptionLabel(pj, inSpace) : "project", true, ntProjItems, (k) => pickProject(k), 190));
 
     const pickTarget = (v) => { this.ntTarget = v; persistNt(); };
     // The two ways a task can leave this dialog are modes, not agents — they
@@ -4624,6 +4721,45 @@ export default class TaskBoard extends View {
             (el) => el.child(button("Add source", (cx) => edit(null, cx), true)))));
   }
 
+  startProjectNameEdit(info, cx) {
+    if (this.projectNameBusy) return;
+    this.projectNameEditing = `${info.machine}|${info.root}`;
+    this.projectNameInput?.set_value(info.meta?.["project-name"] ?? "");
+    this.projectNameError = null;
+    cx.notify();
+    cx.timer.after(50, () => this.projectNameInput?.focus());
+  }
+
+  cancelProjectNameEdit(cx) {
+    this.projectNameEditing = null;
+    this.projectNameError = null;
+    cx.notify();
+  }
+
+  submitProjectNameEdit(cx) {
+    if (this.projectNameBusy || !this.projectNameEditing) return;
+    const key = this.projectNameEditing;
+    const info = (this.snap.projects ?? []).find((x) => `${x.machine}|${x.root}` === key);
+    if (!info) {
+      this.projectNameError = "project is no longer tracked";
+      cx.notify();
+      return;
+    }
+    this.projectNameBusy = true;
+    this.projectNameError = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const result = await this.setProjectName(info, this.projectNameInput?.value() ?? "");
+      this.projectNameBusy = false;
+      if (result.error) this.projectNameError = result.error;
+      else {
+        this.projectNameEditing = null;
+        try { await this.reload(); } catch { }
+      }
+      cx.notify();
+    });
+  }
+
   setupView(t) {
     if (this.sourceSetup) return this.sourceSetupView(t, this.sourceSetup);
     if (this.autoFetchHelp) return div().size_full().bg(t.background).p(16).rounded(10).border(1).border_color(t.border)
@@ -4717,9 +4853,19 @@ export default class TaskBoard extends View {
       const meta = info.meta ?? {};
       const sourceCount = sourceIds(meta).length;
       const machine = info.machine || "This computer";
-      const projectCell = h_flex().min_w(0).gap(5).items_center().tooltip(info.root)
+      const editingName = tracked && this.projectNameEditing === pkey;
+      const projectTip = meta["project-name"]
+        ? `${info.name}\n${info.root}\nCustom display name — clear it to use the folder name.`
+        : `${info.root}\nClick ✎ to set a display name.`;
+      const projectCell = h_flex().min_w(0).gap(5).items_center().tooltip(projectTip)
         .child(svg("mods/task-board/icon-project.svg").size(12).flex_none().text_color(t.working))
-        .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(info.name));
+        .child(h_flex().flex_1().min_w(0).gap(4).items_center()
+          .child(div().min_w(0).truncate().text_color(t.foreground).child(info.name))
+          .when(tracked, (el) => el.child(h_flex().h(18).px(3).rounded(4).flex_none().items_center().cursor_pointer()
+            .text_size(11).text_color(t.muted).hover((x) => x.bg(t.hover).text_color(t.foreground))
+            .tooltip("Edit display name")
+            .on_click((e, cx) => { cx.stop_propagation(); this.startProjectNameEdit(info, cx); })
+            .child("✎"))));
       const machineCell = h_flex().min_w(0).gap(5).items_center().tooltip(machine)
         .child(svg("mods/task-board/icon-machine.svg").size(12).flex_none().text_color(t.accent))
         .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(machine));
@@ -4766,6 +4912,23 @@ export default class TaskBoard extends View {
       }
       table.child(v_flex().flex_none().border_t(1).border_color(t.border)
         .child(row(projectCell, machineCell, tracked ? String(taskCount) : "", sources, action).text_color(t.muted))
+        .when(editingName, (el) => el.child(v_flex().px(8).pb(7).gap(4)
+          .child(h_flex().gap(6).items_center()
+            .child(div().w(36).flex_none().text_color(t.muted).child("Name"))
+            .child(this.projectNameInput
+              ? Input.new(this.projectNameInput).flex_1().h(23).px(7).rounded(5).border(1).border_color(t.border).bg(t.background).text_color(t.foreground)
+              : div().flex_1())
+            .child(h_flex().h(20).px(7).rounded(4).flex_none().items_center().cursor_pointer()
+              .text_size(10.5).font_medium().text_color(this.projectNameBusy ? t.dim : t.accent_foreground)
+              .bg(this.projectNameBusy ? t.hover : t.accent)
+              .on_click((e, cx) => { cx.stop_propagation(); if (!this.projectNameBusy) this.submitProjectNameEdit(cx); })
+              .child(this.projectNameBusy ? "Saving…" : "Save"))
+            .child(h_flex().h(20).px(7).rounded(4).flex_none().items_center().cursor_pointer()
+              .text_size(10.5).text_color(t.muted).border(1).border_color(t.border)
+              .hover((x) => x.bg(t.hover))
+              .on_click((e, cx) => { cx.stop_propagation(); this.cancelProjectNameEdit(cx); })
+              .child("Cancel")))
+          .when(Boolean(this.projectNameError), (row) => row.child(div().pl(42).text_size(10.5).text_color(t.blocked).child(this.projectNameError)))))
         .when(Boolean(detail), (el) => el.child(div().px(8).pb(6).text_size(10.5)
           .text_color(state === "done" ? t.muted : t.blocked).child(detail))));
     }
@@ -5005,7 +5168,7 @@ export default class TaskBoard extends View {
     const projItems = [
       { key: null, label: "All projects", on: !fc.p },
       ...[...inSpace].sort((a, b) => a.name.localeCompare(b.name)).map((x) => ({
-        key: projKey(x), label: x.name, hint: x.machine ?? "", on: fc.p === projKey(x), add: () => this.openNewTask(null, { p: projKey(x) }),
+        key: projKey(x), label: projectOptionLabel(x, inSpace), hint: x.machine ?? "", tip: x.root, on: fc.p === projKey(x), add: () => this.openNewTask(null, { p: projKey(x) }),
       })),
     ];
     const priorityItems = [
@@ -5029,7 +5192,7 @@ export default class TaskBoard extends View {
     const filterRow = h_flex().min_h(26).flex_none().items_center().gap(6)
       .child(this.filterDD(t, "m", fc.m === null ? "All machines" : fc.m || "this computer", fc.m !== null, machineItems, (k) => pickCascade("m", k)))
       .child(this.filterDD(t, "s", fc.s ? spaceNames.get(fc.s) ?? "workspace" : "All workspaces", Boolean(fc.s), spaceItems, (k) => pickCascade("s", k)))
-      .child(this.filterDD(t, "p", curProj?.name ?? "All projects", Boolean(fc.p), projItems, (k) => pickCascade("p", k)))
+      .child(this.filterDD(t, "p", curProj ? projectOptionLabel(curProj, inSpace) : "All projects", Boolean(fc.p), projItems, (k) => pickCascade("p", k)))
       .child(priorityControl)
       .child(typeControl)
       .when(fc.m !== null || Boolean(fc.s) || Boolean(fc.p) || fc.pri !== null || Boolean(fc.t), (el) => el.child(h_flex().id("filter-reset").h(24).px(8).rounded(6).flex_none().items_center().cursor_pointer()
