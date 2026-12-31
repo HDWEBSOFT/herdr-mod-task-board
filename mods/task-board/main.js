@@ -4509,7 +4509,8 @@ export default class TaskBoard extends View {
           .when(Boolean(draft), (el) => el
             .child(button("Cancel", (cx) => { s.draft = s.error = null; cx.notify(); }))
             .child(button("Save source", (cx) => this.saveSourceSetup(s, cx), true)))
-          .when(!draft && !preview && s.header != null, (el) => el.child(button("Add source", (cx) => edit(null, cx), true)))));
+          .when(!draft && !preview && !history && !suggestions && !s.matchDetails && s.header != null,
+            (el) => el.child(button("Add source", (cx) => edit(null, cx), true)))));
   }
 
   setupView(t) {
