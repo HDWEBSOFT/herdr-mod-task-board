@@ -58,7 +58,9 @@ not a second board. TaskBoard does not look for `.tasks-md.md`.
   card's own small copy button copies just the title.
 - **Compact cards.** Turn on **Compact** to fit more tasks and live agents on
   the board. Task cards still open Task Detail and keep their type icons and
-  Peek and Shell shortcuts where available. The board remembers your choice.
+  Peek and Shell shortcuts where available. Finished cards use spare
+  second-line room for completion recency (`done 2h ago`) without crowding the
+  machine/project or shortcuts. The board remembers your choice.
 - **Built-in onboarding.** The **⚙ Setup** panel lists projects that aren't
   tracked yet, each with a one-click **install** button that sets up global
   agent coverage on that machine first — plus copy-paste prompts and

@@ -1347,9 +1347,10 @@ export default class TaskBoard extends View {
   // project/machine is it", so attention compresses to a single dot (red when
   // it needs you, the agent's status color otherwise), priority keeps encoding
   // itself in the border, and the only text left is what the person reads:
-  // overdue, subs, machine and project. Everything dropped — timing, actions,
-  // copy, the shell button — stays one click away: the click itself is
-  // unchanged and still opens the detail dialog.
+  // overdue, subs, machine and project. Done/Cancelled completion recency may
+  // fill spare signal-line width; everything else dropped — actions, copy, the
+  // full shell button — stays one click away: the click itself is unchanged
+  // and still opens the detail dialog.
   cardCompact(t, task, colName, now, badge, machine, root, spaceId, priority = "med") {
     const pri = PRIORITY_LEVELS.includes(priority) ? priority : "med";
     const priColor = t[PRIORITY_COLOR[pri]] ?? t.dim;
@@ -1371,6 +1372,15 @@ export default class TaskBoard extends View {
       : inputNeeded ? "Input needed — the agent is waiting for an answer"
       : agentRes?.kind === "agent" ? `Agent ${agentRes.agent.status}` : null;
     const place = [machine, badge].filter(Boolean).join(" · ");
+    const doneMs = parseTs(task.meta.done);
+    const startedMs = parseTs(task.meta.started);
+    const doneTiming = finalCol && doneMs ? div().flex_1().min_w(0).truncate()
+      .text_color(recencyHeat(t.dim, now - doneMs))
+      .tooltip([
+        `done ${task.meta.done}`,
+        startedMs ? `took ${age(doneMs - startedMs)}` : null,
+      ].filter(Boolean).join("\n"))
+      .child(`done ${age(now - doneMs)} ago`) : null;
     // The two quick shell buttons ride the row's empty right end: the popup
     // peeks without leaving the board, the shell icon jumps there — same
     // target resolution as the full card, icon-only because compact is scan
@@ -1397,7 +1407,7 @@ export default class TaskBoard extends View {
       "Open the shell itself",
       "mods/task-board/icon-shell.svg",
       (e, cx) => { cx.stop_propagation(); this.goToShell(terminal, pane?.pane, shellSpace, []); });
-    const hasSignals = Boolean(dotColor) || overdueMs > 0 || task.subs.length > 0 || Boolean(place) || Boolean(terminal);
+    const hasSignals = Boolean(dotColor) || overdueMs > 0 || task.subs.length > 0 || Boolean(place) || Boolean(doneTiming) || Boolean(terminal);
     const tt = taskType(task);
     const prefix = tt && Object.values(TYPE_EMOJI).find((e) => task.title.startsWith(e + " "));
     const text = prefix ? task.title.slice(prefix.length).trimStart() : task.title;
@@ -1420,7 +1430,8 @@ export default class TaskBoard extends View {
         .when(task.subs.length > 0, (r) => r.child(div().flex_none().text_color(subsDone === task.subs.length ? t.done : t.dim)
           .child(`☑${subsDone}/${task.subs.length}`)))
         .when(Boolean(place), (r) => r.child(div().min_w(0).truncate().text_color(t.dim).child(place)))
-        .when(Boolean(terminal), (r) => r.child(div().flex_1()))
+        .when(Boolean(doneTiming), (r) => r.child(doneTiming))
+        .when(!doneTiming && Boolean(terminal), (r) => r.child(div().flex_1()))
         .when(Boolean(peekBtn), (r) => r.child(peekBtn))
         .when(Boolean(shellBtn), (r) => r.child(shellBtn))))
   }
