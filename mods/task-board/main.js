@@ -729,6 +729,10 @@ function openSingletonOverlay(owner, kind, spec) {
 // to fill the frame, the overlay closes itself when the terminal ends, and the
 // bar's ✕/click-beside close only the peek. One at a time per owner.
 function bigPeek(owner, address, detail = null, full = false) {
+  const current = props();
+  if (current?.overlay && !current.peekBar && !detail?.boardOverlay && !detail?.detailOverlay) {
+    detail = { ...detail, boardOverlay: current.overlay };
+  }
   // Singleton bookkeeping lives in shared(), not on the opening instance: the
   // size toggle reopens the peek from the bar's own instance, so owner-keyed
   // storage would go stale and a later chip click would spawn a second peek.

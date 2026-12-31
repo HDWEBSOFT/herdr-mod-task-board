@@ -137,6 +137,17 @@ test('Navigation from a TaskBoard modal closes overlays before focusing the targ
   assert.equal((source.match(/this\.jumpToAgent\(a\.address\)/g) ?? []).length, 3);
 });
 
+test('a peek opened from the TaskBoard modal carries its board overlay into Open', () => {
+  const declaration = /function bigPeek\([\s\S]*?\n\}/.exec(source)?.[0];
+  assert.ok(declaration, 'bigPeek helper must exist');
+  let spec;
+  const bigPeek = new Function('props', 'shared', 'closeOverlay', 'openOverlay', 'setShared',
+    `${declaration}; return bigPeek;`)(
+    () => ({overlay:'board-overlay'}), () => null, () => {}, (value) => { spec = value; return 'peek-overlay'; }, () => {});
+  bigPeek({}, 'term-1');
+  assert.equal(spec.layout.children[0].content.props.peekBar.detail.boardOverlay, 'board-overlay');
+});
+
 test('detail peek passes both parent overlays so Open closes them before shell focus', () => {
   const openDetail = slice('  openDetail(', '  appendTaskNote(');
   assert.match(openDetail, /boardOverlay: props\(\)\?\.overlay \?\? null/);
