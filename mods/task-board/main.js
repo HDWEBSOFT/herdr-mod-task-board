@@ -41,6 +41,25 @@ function typeTitleBadge(t, key) {
     .tooltip(TYPE_LABEL[key])
     .child(svg(`mods/task-board/${TYPE_ICON[key]}.svg`).size(11).flex_none().text_color(color));
 }
+// Where an imported task came from: brand marks render full-color through
+// image() (svg() would tint them into one flat color). aspect is width/height
+// of the asset's viewBox — the logo paints at a fixed height and derives its
+// width so rows stay even. Unknown providers fall back to the plain link
+// glyph: the point is signalling "this task is mirrored from outside".
+const PROVIDER_LOGO = { monday: { icon: "icon-monday", aspect: 1.4, name: "Monday" } };
+function providerLogo(t, provider) {
+  const known = PROVIDER_LOGO[provider];
+  if (!known) {
+    return svg("mods/task-board/icon-external-link.svg").size(10).flex_none().text_color(t.muted)
+      .tooltip(`Imported from ${provider} — the detail dialog links back to the source`);
+  }
+  return image(`mods/task-board/${known.icon}.svg`).h(11).w(Math.round(11 * known.aspect)).flex_none()
+    .tooltip(`Imported from ${known.name} — the detail dialog links back to the source`);
+}
+function taskProvider(task) {
+  const v = (task.meta?.["remote-provider"] ?? "").trim().toLowerCase();
+  return v || null;
+}
 // taskType: canonical key or null — unknown values are preserved in the file
 // but treated as untyped everywhere.
 function taskType(task) {
@@ -1389,6 +1408,7 @@ export default class TaskBoard extends View {
       .on_click(() => this.openDetail(task, colName, machine, badge, root, spaceId, null, pri))
       .child(h_flex().min_w(0).gap(6).items_center()
         .when(Boolean(tooltip), (el) => el.tooltip(wrapTip(tooltip)))
+        .when(Boolean(taskProvider(task)), (el) => el.child(providerLogo(t, taskProvider(task))))
         .when(Boolean(tt), (el) => el.child(typeTitleBadge(t, tt)))
         .child(div().flex_1().min_w(0).truncate().font_medium().text_color(t.foreground).child(text)))
       .when(hasSignals, (el) => el.child(h_flex().gap(7).items_center().text_size(10)
@@ -1477,10 +1497,15 @@ export default class TaskBoard extends View {
             if (text === e || text.startsWith(e + " ")) { text = text.slice(e.length).trimStart(); break; }
           }
           // GPUI drops leading em spaces here, but keeps ideographic spaces.
+          const provider = taskProvider(task);
+          const icons = (provider ? 1 : 0) + (tt ? 1 : 0);
+          const indent = "\u3000\u2060".repeat(icons * 2);
           return div().relative().flex_1().min_w(0).font_medium().text_color(t.foreground)
             .when(Boolean(tooltip), (el) => el.tooltip(wrapTip(tooltip)))
-            .child(tt ? `\u3000\u2060\u3000\u2060${text}` : text)
-            .when(Boolean(tt), (el) => el.min_h(18).child(typeTitleBadge(t, tt).absolute().top(1).left_0()));
+            .child(icons ? `${indent}${text}` : text)
+            .when(Boolean(icons), (el) => el.min_h(18))
+            .when(Boolean(provider), (el) => el.child(div().absolute().top(4).left_0().child(providerLogo(t, provider))))
+            .when(Boolean(tt), (el) => el.child(typeTitleBadge(t, tt).absolute().top(1).left(provider ? 21 : 0)));
         })())
         .child(this.cardCopy(t, task, machine, badge)))
       .when(Boolean(timing), (el) => el.child(timing))
