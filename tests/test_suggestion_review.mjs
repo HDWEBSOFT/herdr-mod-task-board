@@ -234,9 +234,11 @@ test('Suggestions inbox shows items grouped by project with scope filtering', ()
     `return ({${slice('  inboxView(t)', '  async autoFetchRequest').replace(/\n\n  inboxItemDetail\(t, sel\)/, '\n,\n  inboxItemDetail(t, sel)')}}).inboxView;`)(
     () => proxy, () => proxy, () => proxy, () => proxy, sourceProvider,
     (meta) => [{id:'alpha', values:{source:meta['suggest-source-alpha']}}],
-    sourceItemKey, {getItem:()=>null,setItem:()=>{},removeItem:()=>{}}, ()=>{}, ()=>({overlay:'test'}), ()=>false, linkedTasks, trackerLinkKey, {}, async()=>null, ()=>'', ()=>[], ()=>({}));
+    sourceItemKey, {getItem:(k)=>k==='taskboard.filter2'?storedFilter:null,setItem:()=>{},removeItem:()=>{}}, ()=>{}, ()=>({overlay:'test'}), ()=>false, linkedTasks, trackerLinkKey, {}, async()=>null, ()=>'', ()=>[], ()=>({}));
   let filter;
-  const owner = {inboxProjects:[first, second], inboxState:new Map(), suggestionGroups:() => groups,
+  let storedFilter = null;
+  const owner = {inboxProjects:[first, second], inboxState:new Map(),
+    suggestionGroups:(list) => groups.filter((g) => (list ?? [first, second]).includes(g.project)),
     filterDD: (_t, _kind, label, _active, items, pick) => { filter = {label, items, pick}; return proxy; },
     suggestionButton: (_t, label, action) => {actions.set(label, action); return proxy;},
     openSuggestionSource(project, source) { opened.push([project, source]); this.sourceSetup = {autoFetch:{}}; },
@@ -244,8 +246,8 @@ test('Suggestions inbox shows items grouped by project with scope filtering', ()
   const cx = {notify() {}};
   view.call(owner, {});
   assert.equal(filter.label, 'All sources');
-  assert.ok(labels.includes('3 ready to review · all projects'));
-  assert.ok(labels.includes('Click an item to review it.'));
+  assert.ok(labels.includes('3 ready to review · all projects — click an item'));
+  assert.ok(!labels.includes('Click an item to review it.'));
   assert.deepEqual(opened, []);
   // Item-first: no 'Review · N' buttons, no 'No saved suggestions' for sources with items
   assert.ok(!labels.includes('No saved suggestions'));
@@ -257,7 +259,28 @@ test('Suggestions inbox shows items grouped by project with scope filtering', ()
   filter.pick(null, cx);
   view.call(owner, {});
   assert.equal(filter.label, 'All sources');
-  assert.match(source, /props: \{ inbox: scopeProjects\(projects\), untracked \}/);
+  // Board scope filtering: a machine filter hides out-of-scope projects and their counts.
+  labels.length = 0;
+  storedFilter = JSON.stringify({m:'mac'});
+  view.call(owner, {});
+  assert.ok(labels.some((l) => l.startsWith('2 ready to review · machine scope')), 'machine scope hides Project B');
+  assert.ok(labels.some((l) => l.includes('Tracker item 1')), 'scoped item visible');
+  assert.ok(!labels.some((l) => l.includes('HD-1')), 'out-of-scope item hidden');
+  // The modal-only override shows everything without changing the board filter.
+  assert.ok(actions.has('All projects'), 'override toggle offered when scope is active');
+  actions.get('All projects')(cx);
+  view.call(owner, {});
+  assert.equal(owner.inboxAllProjects, true);
+  assert.ok(labels.includes('3 ready to review · all projects (override) — click an item'), 'override restores full list');
+  assert.ok(labels.some((l) => l.includes('HD-1')), 'override shows out-of-scope item');
+  // Toggling back restores board scope.
+  actions.get('Board scope')(cx);
+  view.call(owner, {});
+  assert.equal(owner.inboxAllProjects, false);
+  assert.ok(labels.some((l) => l.startsWith('2 ready to review · machine scope')));
+  storedFilter = null;
+  assert.match(source, /props: \{ inbox: projects, untracked \}/);
+  assert.match(source, /suggestionGroups\(scopeProjects\(projects\)\)/);
 });
 
 test('Linear team URLs infer scope and deduplicate issue URLs with different slugs', () => {
