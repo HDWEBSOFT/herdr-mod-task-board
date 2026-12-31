@@ -257,7 +257,7 @@ test('Suggestions inbox shows items grouped by project with scope filtering', ()
   filter.pick(null, cx);
   view.call(owner, {});
   assert.equal(filter.label, 'All sources');
-  assert.match(source, /props: \{ inbox: scopeProjects\(projects\) \}/);
+  assert.match(source, /props: \{ inbox: scopeProjects\(projects\), untracked \}/);
 });
 
 test('Linear team URLs infer scope and deduplicate issue URLs with different slugs', () => {

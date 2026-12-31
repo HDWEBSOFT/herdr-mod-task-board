@@ -884,6 +884,7 @@ export default class TaskBoard extends View {
     }
     if (_props?.inbox) {
       this.inboxProjects = _props.inbox;
+      this.inboxUntracked = _props.untracked ?? [];
       this.inboxState = new Map();
       this.handle = cx.focus_handle();
       this.handle.focus();
@@ -892,6 +893,7 @@ export default class TaskBoard extends View {
     }
     if (_props?.setup) {
       this.snap = { projects: _props.setup.projects ?? [], untracked: _props.setup.untracked ?? [] };
+      this.setupTab = _props.setup.tab ?? "projects";
       this.installState = {};
       this.autoFetch = new Map();
       this.copiedAt = {};
@@ -3925,13 +3927,15 @@ export default class TaskBoard extends View {
   }
 
   openSetup(projects, untracked) {
+    const tab = this.setupTabOverride ?? null;
+    this.setupTabOverride = null;
     openSingletonOverlay(this, "setup", {
       mod: "task-board",
       kind: "dialog",
       frame: "none",
       width: 780,
       height: 0.78,
-      props: { setup: { projects, untracked } },
+      props: { setup: { projects, untracked, tab } },
     });
   }
 
@@ -4052,6 +4056,12 @@ export default class TaskBoard extends View {
           .when(Boolean(selected && !selected.provider), (el) => el.child(message("This tracker is not supported yet.")))
           .when(!selected, (el) => el
             .when(loading || !options.length, (body) => body.child(message(loading ? "Loading saved suggestions…" : "No sources configured.")))
+            .when(!loading && !options.length, (body) => body.child(
+              this.suggestionButton(t, "Set up a source", (cx) => {
+                closeOverlay(props().overlay);
+                this.setupTabOverride = projects.length ? "sources" : "projects";
+                this.openSetup(projects, this.inboxUntracked);
+              })))
             .when(!loading && options.length && total === 0, (body) => body.child(message("No pending suggestions in the current scope.")))
             .when(!loading && total > 0, (body) => body.child(message("Click an item to review it.")))
             .children([...rows].map(([project, items]) => v_flex().flex_none().gap(5).p(8).rounded(6).bg(t.raised)
@@ -4871,6 +4881,7 @@ export default class TaskBoard extends View {
           .child(div().text_size(11).text_color(t.muted).child(s.path))
           .child(div().text_size(10.5).text_color(t.dim).child(preview
             ? `Preview only reads ${preview.provider}; it does not run AI, add tasks or schedule jobs.`
+            : history ? "Source runs is read-only — evidence of past scans, not configuration."
             : "Saving does not enable Auto fetch. Preview is manual and does not schedule jobs.")))
         .child(content)
         .when(Boolean(s.error || s.notice || s.busy), (el) => el.child(div().flex_none().text_size(11)
@@ -4954,37 +4965,90 @@ export default class TaskBoard extends View {
             .child(div().text_size(12).font_semibold().text_color(t.foreground).child(title))
             .child(div().text_size(11.5).text_color(t.muted).child(body))))));
     const close = (e, cx) => { cx.stop_propagation(); closeOverlay(props().overlay); };
+    const tab = this.setupTab ?? "projects";
+    const tabButton = (id, label) => h_flex().h(24).px(9).rounded(6).flex_none().items_center().cursor_pointer()
+      .text_size(11).font_semibold().text_color(tab === id ? t.accent_foreground : t.muted)
+      .when(tab === id, (el) => el.bg(t.accent))
+      .when(tab !== id, (el) => el.hover((x) => x.bg(t.hover)))
+      .on_click((e, cx) => { cx.stop_propagation(); this.setupTab = id; cx.notify(); })
+      .child(label);
+    const body = tab === "automation" ? this.setupAutomationTab(t)
+      : tab === "sources" ? this.setupSourcesTab(t)
+      : this.setupProjectsTab(t);
     return div().size_full().bg(t.background).p(16).rounded(10).border(1).border_color(t.border)
       .child(v_flex().size_full().min_h(0).gap(10)
         .child(h_flex().flex_none().items_center().gap(8)
-          .child(div().text_size(15).font_semibold().text_color(t.foreground).child("Setup — getting projects onto this board"))
+          .child(div().text_size(15).font_semibold().text_color(t.foreground).child("Setup"))
           .child(div().flex_1())
           .child(h_flex().id("setup-close").h(24).px(9).rounded(6).flex_none().items_center().cursor_pointer()
             .text_size(12).text_color(t.muted).hover((x) => x.bg(t.hover))
             .tooltip("Close (Esc)")
             .on_click(close).child("✕")))
-        .child(this.helpBody(t)));
+        .child(h_flex().flex_none().gap(4)
+          .child(tabButton("projects", "Projects"))
+          .child(tabButton("sources", "Sources"))
+          .child(tabButton("automation", "Automation"))
+          .child(div().flex_1())
+          .child(div().flex_none().text_size(10.5).text_color(t.muted).cursor_pointer()
+            .hover((el) => el.text_color(t.accent))
+            .on_click((e, cx) => { cx.stop_propagation(); this.setupGuide = true; cx.notify(); })
+            .child("Setup guide →")))
+        .child(this.setupGuide ? this.guideBody(t) : body));
   }
 
-  helpBody(t) {
+  setupProjectsTab(t) {
     const projects = this.snap.projects ?? [];
     const untracked = this.snap.untracked ?? [];
     return v_flex().flex_1().min_h(0).gap(10).px(2).overflow_y_scrollbar().mode("hover")
       .child(v_flex().gap(4).flex_none()
-        .child(div().font_semibold().text_color(t.foreground).child("Fastest: paste a prompt"))
-        .child(div().text_size(11.5).text_color(t.dim).child("Copy this into any agent working in a project — it starts tracking immediately, no setup."))
-        .child(this.snippetBlock(t, QUICK_PROMPT, QUICK_PROMPT, 170)))
-      .child(v_flex().gap(4).flex_none()
         .child(div().font_semibold().text_color(t.foreground).child("Tracked projects"))
         .child(projects.length ? this.setupProjectTable(t, projects, true)
           : div().text_size(11.5).text_color(t.dim).child("No tracked projects.")))
-      .child(this.autoFetchMachineTable(t, projects))
-      .child(v_flex().gap(4).flex_none()
+      .child(v_flex().gap(4).flex_none().pb(8)
         .child(div().font_semibold().text_color(t.foreground).child("One-click per project"))
         .child(div().text_size(11.5).text_color(t.dim).child(untracked.length
-          ? "Install writes the spec onto the project's machine (if missing), adds the tracking instruction to the machine's GLOBAL agent configs (~/.pi/agent/AGENTS.md, ~/.claude/CLAUDE.md — covering every project at once; the repo's own AGENTS.md only when neither exists), creates a skeleton .tasks.md and git-excludes it — nothing existing is overwritten:"
+          ? "Install writes the spec onto the project's machine, adds the tracking instruction to agent configs, creates a skeleton .tasks.md and git-excludes it — nothing existing is overwritten:"
           : "Every visible project is already tracked. New projects show up here with an Install button."))
-        .when(untracked.length > 0, (el) => el.child(this.setupProjectTable(t, untracked, false))))
+        .when(untracked.length > 0, (el) => el.child(this.setupProjectTable(t, untracked, false))));
+  }
+
+  setupSourcesTab(t) {
+    const projects = this.snap.projects ?? [];
+    const rows = projects;
+    return v_flex().flex_1().min_h(0).gap(10).px(2).overflow_y_scrollbar().mode("hover")
+      .child(div().text_size(11.5).text_color(t.dim).child("Manage suggestion sources per project. Select a project to configure its tracker connections, filters, and scan settings."))
+      .children(rows.map((info) => {
+        const sourceCount = sourceIds(info.meta ?? {}).length;
+        const machine = info.machine || "This computer";
+        return h_flex().gap(8).p(8).rounded(6).bg(t.raised).items_center().cursor_pointer()
+          .hover((x) => x.bg(t.hover))
+          .on_click((e, cx) => {
+            cx.stop_propagation();
+            this.sourceSetup = { project: info, machine: info.machine ?? null, path: `${info.root}/.tasks.md`, header: null, limit: 15, autoFetch: {} };
+            this.loadSourceSetup(this.sourceSetup, cx);
+          })
+          .child(svg("mods/task-board/icon-project.svg").size(12).flex_none().text_color(t.working))
+          .child(div().flex_1().min_w(0).truncate().text_size(12).font_semibold().text_color(t.foreground).child(info.name))
+          .child(div().text_size(11).text_color(t.muted).child(machine))
+          .child(div().text_size(11).text_color(sourceCount ? t.accent : t.dim)
+            .child(sourceCount ? `${sourceCount} source${sourceCount === 1 ? "" : "s"}` : "Set up"));
+      }));
+  }
+
+  setupAutomationTab(t) {
+    return v_flex().flex_1().min_h(0).gap(10).px(2).overflow_y_scrollbar().mode("hover")
+      .child(this.autoFetchMachineTable(t, this.snap.projects ?? []));
+  }
+
+  guideBody(t) {
+    return v_flex().flex_1().min_h(0).gap(10).px(2).overflow_y_scrollbar().mode("hover")
+      .child(h_flex().gap(8).items_center().flex_none()
+        .child(this.autoFetchButton(t, "← Back to setup", (cx) => { this.setupGuide = false; cx.notify(); }))
+        .child(div().font_semibold().text_color(t.foreground).child("Setup guide")))
+      .child(v_flex().gap(4).flex_none()
+        .child(div().font_semibold().text_color(t.foreground).child("Fastest: paste a prompt"))
+        .child(div().text_size(11.5).text_color(t.dim).child("Copy this into any agent working in a project — it starts tracking immediately, no setup."))
+        .child(this.snippetBlock(t, QUICK_PROMPT, QUICK_PROMPT, 170)))
       .child(v_flex().gap(4).flex_none()
         .child(div().font_semibold().text_color(t.foreground).child("Global setup — every session, every project"))
         .child(div().text_size(11.5).text_color(t.dim)
@@ -5292,7 +5356,7 @@ export default class TaskBoard extends View {
       .child(div().flex_1())
       .child(this.suggestionButton(t, reviewCount ? `Suggestions · ${reviewCount}` : "Suggestions", () => {
         openSingletonOverlay(this, "inbox", { mod: "task-board", kind: "dialog", frame: "none", width: 780, height: 0.78,
-          props: { inbox: scopeProjects(projects) } });
+          props: { inbox: scopeProjects(projects), untracked } });
       }, { tone: reviewCount ? "idle" : null }).id("review-suggestions"))
       .child(h_flex().id("newtask-toggle").h(24).px(9).rounded(6).flex_none().items_center().cursor_pointer()
         .text_size(11).font_semibold().text_color(t.accent_foreground).bg(t.accent)
