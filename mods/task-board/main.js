@@ -729,6 +729,10 @@ function openSingletonOverlay(owner, kind, spec) {
 // to fill the frame, the overlay closes itself when the terminal ends, and the
 // bar's ✕/click-beside close only the peek. One at a time per owner.
 function bigPeek(owner, address, detail = null, full = false) {
+  const current = props();
+  if (current?.overlay && !current.peekBar && !detail?.boardOverlay && !detail?.detailOverlay) {
+    detail = { ...detail, boardOverlay: current.overlay };
+  }
   // Singleton bookkeeping lives in shared(), not on the opening instance: the
   // size toggle reopens the peek from the bar's own instance, so owner-keyed
   // storage would go stale and a later chip click would spawn a second peek.
@@ -1128,19 +1132,25 @@ export default class TaskBoard extends View {
   }
 
   goToShell(terminal, pane, space, overlays) {
+    for (const id of new Set([props()?.overlay, ...overlays].filter(Boolean))) closeOverlay(id);
     if (space && !space.active) run("space.select", { id: space.id });
     if (pane) run("pane.focus", { pane });
     else run("terminal.keep", { terminal });
-    for (const id of overlays) closeOverlay(id);
   }
 
-  shellButton(t, terminal, pane, space, detailOverlay = null) {
+  jumpToAgent(terminal) {
+    const overlay = props()?.overlay;
+    if (overlay) closeOverlay(overlay);
+    run("agent.focus", { terminal });
+  }
+
+  shellButton(t, terminal, pane, space, detailOverlay = null, boardOverlay = null) {
     if (!pane && !space) return null;
     return h_flex().h(detailOverlay ? 22 : 18).px(detailOverlay ? 7 : 4).flex_none().items_center().rounded(5)
       .border(1).border_color(t.accent).bg(t.selected).text_size(10.5).font_semibold().text_color(t.accent)
       .cursor_pointer().hover((s) => s.bg(t.hover))
       .tooltip("Open shell")
-      .on_click((e, cx) => { cx.stop_propagation(); this.goToShell(terminal, pane, space, detailOverlay ? [detailOverlay] : []); })
+      .on_click((e, cx) => { cx.stop_propagation(); this.goToShell(terminal, pane, space, [boardOverlay, detailOverlay]); })
       .child(svg("mods/task-board/icon-shell.svg").size(12).flex_none().text_color(t.accent))
       .when(Boolean(detailOverlay), (button) => button.gap(4).child("shell"));
   }
@@ -1211,7 +1221,7 @@ export default class TaskBoard extends View {
       })())
       .when(homePane || Boolean(space), (el) => el.child(btn("tb-peek-go", "↗ open", (e, cx) => {
         cx.stop_propagation();
-        this.goToShell(terminal, homePane?.pane, space, detail?.detailOverlay ? [detail.detailOverlay, overlay] : [overlay]);
+        this.goToShell(terminal, homePane?.pane, space, [detail?.boardOverlay, detail?.detailOverlay, overlay]);
       }, homePane ? "Open this terminal in its workspace tab" : "Give this terminal a workspace tab and open it")))
       .child(btn("tb-peek-close", "× close", () => closeOverlay(overlay), "Close this quick look"));
   }
@@ -1892,7 +1902,7 @@ export default class TaskBoard extends View {
       .child(div().flex_none().text_size(11).text_color(t.dim).px(3).rounded(4).cursor_pointer()
         .hover((x) => x.bg(t.selected).text_color(t.foreground))
         .tooltip("Jump to this agent")
-        .on_click((e, cx) => { cx.stop_propagation(); run("agent.focus", { terminal: a.address }); })
+        .on_click((e, cx) => { cx.stop_propagation(); this.jumpToAgent(a.address); })
         .child("→"));
   }
 
@@ -1932,7 +1942,7 @@ export default class TaskBoard extends View {
           .text_size(9.5).text_color(t.dim).border(1).border_color(t.border)
           .hover((x) => x.bg(t.hover).text_color(t.foreground).border_color(t.dim))
           .tooltip("Jump to this agent")
-          .on_click((e, cx) => { cx.stop_propagation(); run("agent.focus", { terminal: a.address }); })
+          .on_click((e, cx) => { cx.stop_propagation(); this.jumpToAgent(a.address); })
           .child("→")))
       .when(Boolean(item.detail), (el) => el.child(
         div().min_w(0).truncate().text_size(11).text_color(t.dim).child(item.detail)));
@@ -1973,7 +1983,7 @@ export default class TaskBoard extends View {
           .text_size(10).text_color(t.dim).border(1).border_color(t.border)
           .hover((x) => x.bg(t.hover).text_color(t.foreground).border_color(t.dim))
           .tooltip("Jump to this agent")
-          .on_click((e, cx) => { cx.stop_propagation(); run("agent.focus", { terminal: a.address }); })
+          .on_click((e, cx) => { cx.stop_propagation(); this.jumpToAgent(a.address); })
           .child("→")))
       .when(Boolean(item.detail), (el) => el.child(
         div().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(item.detail)))
@@ -2818,7 +2828,7 @@ export default class TaskBoard extends View {
         detail: {
           title: task.title, col: colName, machine, project: badge ?? null, root, spaceId,
           meta: task.meta, notes: task.notes, subs: task.subs, raw: task.raw ?? `### ${task.title}`,
-          startMode: startMode ?? null, priority,
+          startMode: startMode ?? null, priority, boardOverlay: props()?.overlay ?? null,
         },
       },
     });
@@ -3382,7 +3392,7 @@ export default class TaskBoard extends View {
     const currentTitle = this.detailTitle ?? d.title;
     const dd = { ...d, title: currentTitle };
     const fakeTask = { title: currentTitle, meta: d.meta ?? {}, notes: d.notes ?? [], subs: d.subs ?? [] };
-    const chip = this.agentChip(t, fakeTask, d.machine, d.root, d.col, { detailOverlay: props().overlay, project: d.project ?? d.root?.split(/[\\/]/).filter(Boolean).pop(), machine: d.machine });
+    const chip = this.agentChip(t, fakeTask, d.machine, d.root, d.col, { detailOverlay: props().overlay, boardOverlay: d.boardOverlay, project: d.project ?? d.root?.split(/[\\/]/).filter(Boolean).pop(), machine: d.machine });
     // Where the session physically lives: the tab (and space) holding the
     // agent's pane — locating the session is half the reason to open the
     // detail at all. Null when the agent has no pane (sub-agent, dead).
@@ -3400,7 +3410,7 @@ export default class TaskBoard extends View {
           if (tb) { locText = `“${tb.name}” · ${sp.name}`; break; }
         }
       }
-      shellButton = this.shellButton(t, terminal, hit?.pane, space, props().overlay);
+      shellButton = this.shellButton(t, terminal, hit?.pane, space, props().overlay, d.boardOverlay);
     }
     const timing = this.timingLine(t, fakeTask, d.col, Date.now());
     const colColor = t[{ Backlog: "dim", Next: "idle", Doing: "working", Blocked: "blocked", Done: "done" }[d.col] ?? "dim"] ?? t.dim;

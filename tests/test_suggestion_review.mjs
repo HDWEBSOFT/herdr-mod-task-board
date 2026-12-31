@@ -119,6 +119,43 @@ test('confirmed import writes the selected column and analyzes only a new Doing 
   }
 });
 
+test('Navigation from a TaskBoard modal closes overlays before focusing the target', () => {
+  const goToShell = /  goToShell\([\s\S]*?\n  \}/.exec(source)?.[0];
+  const jumpToAgent = /  jumpToAgent\([\s\S]*?\n  \}/.exec(source)?.[0];
+  assert.ok(goToShell && jumpToAgent, 'navigation helpers must exist');
+  const calls = [];
+  const nav = new Function('props', 'closeOverlay', 'run', `return ({${goToShell},${jumpToAgent}});`)(
+    () => ({overlay:'peek'}), (id) => calls.push(['close', id]), (name, args) => calls.push(['run', name, args]));
+  nav.goToShell('term-1', 'pane-1', {id:'space-1', active:false}, ['board', 'detail', 'peek']);
+  assert.deepEqual(calls, [
+    ['close', 'peek'], ['close', 'board'], ['close', 'detail'],
+    ['run', 'space.select', {id:'space-1'}], ['run', 'pane.focus', {pane:'pane-1'}],
+  ]);
+  calls.length = 0;
+  nav.jumpToAgent('term-1');
+  assert.deepEqual(calls, [['close', 'peek'], ['run', 'agent.focus', {terminal:'term-1'}]]);
+  assert.equal((source.match(/this\.jumpToAgent\(a\.address\)/g) ?? []).length, 3);
+});
+
+test('a peek opened from the TaskBoard modal carries its board overlay into Open', () => {
+  const declaration = /function bigPeek\([\s\S]*?\n\}/.exec(source)?.[0];
+  assert.ok(declaration, 'bigPeek helper must exist');
+  let spec;
+  const bigPeek = new Function('props', 'shared', 'closeOverlay', 'openOverlay', 'setShared',
+    `${declaration}; return bigPeek;`)(
+    () => ({overlay:'board-overlay'}), () => null, () => {}, (value) => { spec = value; return 'peek-overlay'; }, () => {});
+  bigPeek({}, 'term-1');
+  assert.equal(spec.layout.children[0].content.props.peekBar.detail.boardOverlay, 'board-overlay');
+});
+
+test('detail peek passes both parent overlays so Open closes them before shell focus', () => {
+  const openDetail = slice('  openDetail(', '  appendTaskNote(');
+  assert.match(openDetail, /boardOverlay: props\(\)\?\.overlay \?\? null/);
+  const peekOpen = slice('      .when(homePane || Boolean(space)', '      .child(btn("tb-peek-close"');
+  assert.match(peekOpen, /\[detail\?\.boardOverlay, detail\?\.detailOverlay, overlay\]/);
+  assert.match(source, /this\.shellButton\(t, terminal, hit\?\.pane, space, props\(\)\.overlay, d\.boardOverlay\)/);
+});
+
 test('Add source is hidden in Suggestions and Run history views', () => {
   const start = source.indexOf('  sourceSetupView(t, s)');
   const footer = source.slice(source.indexOf('          .when(!draft && !preview', start), source.indexOf('\n  }', source.indexOf('          .when(!draft && !preview', start)));
