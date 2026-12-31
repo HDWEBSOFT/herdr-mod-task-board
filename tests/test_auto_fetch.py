@@ -292,6 +292,63 @@ class WorkerTest(unittest.TestCase):
         self.tick()
         self.assertIsNone(self.status()['suggestions'][0]['status'])
 
+    def test_connection_symlink_loop_records_error_and_advances_scan(self):
+        self.enable()
+        loop = self.home / 'loop'
+        loop.symlink_to(loop)
+        ref = 'env-' + w.digest([str(self.tasks), 'test', URL, str(loop)])
+        w.atomic(self.conn / (ref + '.json'), json.dumps({'environmentFile': str(loop)}).encode())
+        self.tasks.write_text(self.text.replace(self.ref, ref))
+        with patch.object(w.time, 'time', return_value=self.now):
+            self.worker.enable(self.tasks, 'test', URL, ref, self.conn)
+        self.tick()
+        entry = self.entry()
+        self.assertEqual(entry['error'], 'connection')
+        self.assertGreater(entry['next'], self.now - 3600)
+        self.assertEqual(entry['attempt'], self.now - 3600)
+        self.transport.assert_not_called()
+
+    def test_unexpected_scan_error_records_failure_and_advances_schedule(self):
+        self.enable()
+        with patch.object(w, 'snapshot', side_effect=RuntimeError('unexpected')):
+            self.tick()
+        entry = self.entry()
+        self.assertEqual(entry['error'], 'api')
+        self.assertGreater(entry['next'], self.now - 3600)
+        self.assertEqual(entry['attempt'], self.now - 3600)
+
+    def test_state_limit_does_not_over_evict_optional_details(self):
+        state = {'version': 1, 'sources': {'test': {'path': '/repo/.tasks.md', 'key': 'test', 'success': 1,
+                'statusColumns': [], 'suggestions': [{'id': '1', 'name': 'Saved title'}]}}}
+        size = len(w.json_bytes(state))
+        with patch.object(w, 'STATE_LIMIT', size - 3):
+            self.worker.save(state)
+        self.assertIn('suggestions', state['sources']['test'])
+        self.assertNotIn('statusColumns', state['sources']['test'])
+        self.assertLessEqual(self.worker.state.stat().st_size, w.STATE_LIMIT)
+
+    def test_inactive_dismissal_markers_do_not_count_toward_limit(self):
+        self.enable()
+        self.transport.return_value = first(item())
+        self.tick()
+        state = self.worker.load()
+        entry = next(iter(state['sources'].values()))
+        entry['dismissals'] = {f'stale{i}': None for i in range(w.DISMISSAL_LIMIT)}
+        self.worker.save(state)
+        row, = self.status()['suggestions']
+        self.cli('dismiss', 'test', row['id'], row['fingerprint'])
+        self.assertEqual(self.entry()['dismissals'][row['id']], row['fingerprint'])
+        self.assertEqual(sum(bool(value) for value in self.entry()['dismissals'].values()), 1)
+
+    def test_scan_prunes_dismissals_for_items_removed_from_current_board(self):
+        self.enable()
+        self.transport.side_effect = [first(item('1'), item('2')), first(item('2'))]
+        self.tick()
+        old = next(row for row in self.status()['suggestions'] if row['id'] == '1')
+        self.cli('dismiss', 'test', old['id'], old['fingerprint'])
+        self.tick()
+        self.assertNotIn('1', self.entry()['dismissals'])
+
     def test_shortlist_and_match_history_are_independently_bounded(self):
         self.enable()
         rows = [item(str(i)) for i in range(1, 76)]
@@ -302,6 +359,7 @@ class WorkerTest(unittest.TestCase):
         detail = self.cli('matches', 'test', '100')
         self.assertTrue(status['suggestionsLimited'])
         self.assertEqual([len(status['suggestions']), len(inbox['ids']), len(detail['matches']), detail['matched']], [50, 75, 50, 75])
+        self.assertLessEqual(len(self.entry()['suggestions']), w.CURRENT_DETAILS_LIMIT + w.DETAIL_LIMIT)
         first_row = status['suggestions'][0]
         self.cli('dismiss', 'test', first_row['id'], first_row['fingerprint'])
         self.assertEqual(self.status()['suggestions'][-1]['id'], '51')

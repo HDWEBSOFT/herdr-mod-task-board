@@ -119,6 +119,12 @@ test('confirmed import writes the selected column and analyzes only a new Doing 
   }
 });
 
+test('Add source is hidden in Suggestions and Run history views', () => {
+  const start = source.indexOf('  sourceSetupView(t, s)');
+  const footer = source.slice(source.indexOf('          .when(!draft && !preview', start), source.indexOf('\n  }', source.indexOf('          .when(!draft && !preview', start)));
+  assert.match(footer, /!history && !suggestions && !s\.matchDetails/);
+});
+
 test('Suggestions inbox groups sources by project and opens the selected source', () => {
   const first = {name: 'Project A', machine: 'mac'};
   const second = {name: 'Project B'};

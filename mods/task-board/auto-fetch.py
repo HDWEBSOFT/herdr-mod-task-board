@@ -151,7 +151,7 @@ def connection_entry(path, key, url, ref, connections):
                 or 'env-' + digest([str(path), key, url, value]) != ref):
             raise Failure('connection')
         return env
-    except (OSError, ValueError, TypeError, KeyError) as exc:
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError, RecursionError) as exc:
         raise Failure('connection') from exc
 
 
@@ -324,30 +324,35 @@ class Worker:
             atomic(self.state, data)
             return
         # A few large linked boards must not displace live review rows for every other source.
-        linked = [(entry, len(json_bytes(entry['linked']))) for entry in entries if entry.get('linked')]
-        excess = sum(size for _, size in linked) - LINKED_DETAIL_BUDGET
-        for entry, size in linked:
-            if excess <= 0:
+        linked = [entry for entry in entries if entry.get('linked')]
+        linked_size = sum(len(json_bytes(entry)) - len(json_bytes({k: v for k, v in entry.items() if k != 'linked'}))
+                          for entry in linked)
+        for entry in linked:
+            if linked_size <= LINKED_DETAIL_BUDGET:
                 break
-            del entry['linked']
-            excess -= size
+            before = len(json_bytes(entry))
+            entry.pop('linked')
+            linked_size -= before - len(json_bytes(entry))
         data = json_bytes(state)
         if len(data) > STATE_LIMIT:
             # Keep approvals, baseline hashes, decisions and run totals; evict oldest evidence first.
-            excess = len(data) - STATE_LIMIT
             evidence = [(int(at), entry['matchHistory'], at) for entry in entries for at in entry.get('matchHistory', {})]
+            data_size = len(data)
             for _, history, at in sorted(evidence, key=lambda e: e[0]):
-                excess -= len(json_bytes(history.pop(at)))
-                if excess <= 0:
+                before = len(json_bytes(history))
+                history.pop(at)
+                data_size -= before - len(json_bytes(history))
+                if data_size <= STATE_LIMIT:
                     break
             # Reclaim optional rows from older sources before the latest scan's detail.
             for entry in entries:
                 for field in ('linked', 'statusColumns', 'suggestions'):
-                    if excess <= 0:
+                    if data_size <= STATE_LIMIT:
                         break
-                    if field in entry:
-                        excess -= len(json_bytes(entry.pop(field)))
-                if excess <= 0:
+                    before = len(json_bytes(entry))
+                    entry.pop(field, None)
+                    data_size -= before - len(json_bytes(entry))
+                if data_size <= STATE_LIMIT:
                     break
             data = json_bytes(state)
         if len(data) > STATE_LIMIT:
@@ -455,8 +460,10 @@ class Worker:
                           changed=None if previous is None else sum(i in previous and previous[i] != value for i, value in current.items()),
                           removed=None if previous is None else len(previous.keys() - current.keys()))
             decisions = entry.get('dismissals', {}).copy()
-            for ident, fingerprint in decisions.items():
-                if fingerprint and ident in rows and rows[ident]['fingerprint'] != fingerprint:
+            for ident, fingerprint in list(decisions.items()):
+                if ident not in rows:
+                    decisions.pop(ident)
+                elif fingerprint and rows[ident]['fingerprint'] != fingerprint:
                     decisions[ident] = None
             # Keep a spare page for local dismiss/undo; link and decision state must not change history.
             candidates = sorted(current, key=lambda i: (bool(decisions.get(i)), i in links, i not in decisions,
@@ -478,6 +485,8 @@ class Worker:
         except Failure as exc:
             entry['error'] = str(exc)
         except (OSError, ValueError, KeyError, TypeError, AttributeError, http.client.HTTPException):
+            entry['error'] = 'api'
+        except Exception:
             entry['error'] = 'api'
         if entry['error']:
             run.update(outcome='incomplete' if entry['error'] == 'incomplete' else 'error', error=entry['error'])
@@ -627,7 +636,8 @@ class Worker:
                 raise Failure('stale-suggestion')
             if decisions.get(ident) == fingerprint:
                 return
-            if ident not in decisions and sum(len(e.get('dismissals', {})) for e in state['sources'].values()) >= DISMISSAL_LIMIT:
+            if ident not in decisions and sum(sum(bool(value) for value in e.get('dismissals', {}).values())
+                                              for e in state['sources'].values()) >= DISMISSAL_LIMIT:
                 raise Failure('dismissal-limit')
             decisions[ident] = fingerprint
             recent.insert(0, ident)
