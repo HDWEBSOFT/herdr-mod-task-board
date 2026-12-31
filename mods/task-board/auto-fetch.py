@@ -34,6 +34,8 @@ CURRENT_DETAILS_LIMIT = 2 * DETAIL_LIMIT
 TEXT_CONTROLS = re.compile(r'[\x00-\x1f\x7f-\x9f\ud800-\udfff]')
 SCRIPT_VERSION = re.compile(r'^WORKER_VERSION = ([0-9]{1,4})$', re.M)
 BOARD = re.compile(r'https://([a-z0-9][a-z0-9-]*\.monday\.com)/boards/([1-9][0-9]{0,19})(?:/views/[1-9][0-9]{0,19})?/?', re.I | re.ASCII)
+LINEAR_TEAM = re.compile(r'https://linear\.app/([a-z0-9][a-z0-9_-]{0,79})/team/([a-z0-9][a-z0-9_-]{0,39})/all/?', re.I | re.ASCII)
+UUID = re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', re.I | re.ASCII)
 SOURCE = re.compile(r'[a-z0-9]+(?:-[a-z0-9]+)*')
 REF = re.compile(r'env-[a-f0-9]{64}')
 ITEM = re.compile(r'[1-9][0-9]{0,19}')
@@ -155,12 +157,12 @@ def connection_entry(path, key, url, ref, connections):
         raise Failure('connection') from exc
 
 
-def token_for(path, key, url, ref, connections):
+def token_for(path, key, url, ref, connections, name="MONDAY_API_TOKEN"):
     try:
         data = private_read(connection_entry(path, key, url, ref, connections), 65536)
     except (OSError, ValueError) as exc:
         raise Failure('connection') from exc
-    entries = re.findall(r'(?m)^[ \t]*(?:export[ \t]+)?MONDAY_API_TOKEN[ \t]*=[ \t]*([^\r\n]*)', data)
+    entries = re.findall(rf'(?m)^[ \t]*(?:export[ \t]+)?{name}[ \t]*=[ \t]*([^\r\n]*)', data)
     match = re.fullmatch(r'''(["']?)([A-Za-z0-9._~+/=-]+)\1[ \t]*(?:\#.*)?''', entries[0]) if len(entries) == 1 else None
     if not match:
         raise Failure('token')
@@ -168,10 +170,14 @@ def token_for(path, key, url, ref, connections):
 
 
 def request(token, query, variables):
-    conn = http.client.HTTPSConnection('api.monday.com', timeout=8)
+    return graphql('api.monday.com', '/v2', token, query, variables, {'API-Version': '2026-10'})
+
+
+def graphql(host, endpoint, token, query, variables, headers):
+    conn = http.client.HTTPSConnection(host, timeout=8)
     try:
-        conn.request('POST', '/v2', json.dumps({'query': query, 'variables': variables}), {
-            'Authorization': token, 'Content-Type': 'application/json', 'API-Version': '2026-10',
+        conn.request('POST', endpoint, json.dumps({'query': query, 'variables': variables}), {
+            'Authorization': token, 'Content-Type': 'application/json', **headers,
         })
         response = conn.getresponse()
         if response.status != 200:
@@ -183,8 +189,93 @@ def request(token, query, variables):
         raise Failure('api')
     result = json.loads(raw)
     if result.get('errors'):
+        codes = {error.get('extensions', {}).get('code') for error in result['errors']}
+        if 'RATELIMITED' in codes:
+            raise Failure('rate')
+        if codes & {'AUTHENTICATION_ERROR', 'FORBIDDEN', 'UNAUTHENTICATED'}:
+            raise Failure('auth')
         raise Failure('api')
     return result['data']
+
+
+def linear_preview(path, key, url, ref, connections):
+    team_link = LINEAR_TEAM.fullmatch(url)
+    if not team_link or not SOURCE.fullmatch(key) or len(key) > 48 or not REF.fullmatch(ref):
+        raise Failure('invalid-source')
+    workspace, team_key = team_link.groups()
+    path = Path(path)
+
+    def settings():
+        meta = project_meta(read_tasks(path))
+        if (meta.get(f'suggest-source-{key}'), meta.get(f'suggest-connection-{key}')) != (url, ref):
+            raise Failure('approval-changed')
+        return [[v.strip() for v in meta.get(f'suggest-{kind}-{key}', '').split(',') if v.strip()]
+                for kind in ('statuses', 'labels')]
+
+    statuses, labels = settings()
+    token = token_for(path, key, url, ref, connections, 'LINEAR_API_KEY')
+
+    def request(query, variables):
+        if settings() != [statuses, labels]:
+            raise Failure('config-changed')
+        return graphql('api.linear.app', '/graphql', token, query, variables, {})
+
+    scope = request('''query TaskBoardLinearScope($key: String!) {
+      organization { urlKey }
+      teams(first: 2, filter: {key: {eqIgnoreCase: $key}}) { nodes { id key } }
+    }''', {'key': team_key})
+    if scope['organization']['urlKey'].lower() != workspace.lower():
+        raise Failure('linear-workspace')
+    teams = scope['teams']['nodes']
+    if len(teams) != 1 or teams[0]['key'].lower() != team_key.lower() or not UUID.fullmatch(teams[0]['id']):
+        raise Failure('linear-team')
+    team = teams[0]['id']
+    filters = {'team': {'id': {'eq': team}}}
+    if statuses:
+        filters['state'] = {'name': {'in': statuses}}
+    if labels:
+        filters['labels'] = {'some': {'name': {'in': labels}}}
+    query = '''query TaskBoardLinearPreview($filter: IssueFilter!, $after: String) {
+      issues(first: 25, after: $after, filter: $filter) {
+        nodes { id identifier title url team { id } state { name } labels(first: 10) { nodes { name } } }
+        pageInfo { hasNextPage endCursor }
+      }
+    }'''
+    item_url = re.compile(rf'https://linear\.app/{re.escape(workspace)}/issue/([a-z0-9_-]+)(?:/[a-z0-9_.~%-]+)?/?', re.I | re.ASCII)
+
+    def clean(value):
+        return ' '.join(TEXT_CONTROLS.sub(' ', value.replace(token, '[redacted]')).split())[:220]
+
+    items, cursors, seen = [], set(), set()
+    after = None
+    for _ in range(3):
+        page = request(query, {'filter': filters, 'after': after})['issues']
+        if len(page['nodes']) > 25:
+            raise Failure('api')
+        for issue in page['nodes']:
+            ident, link, code = issue['id'], issue['url'], issue['identifier']
+            parsed = item_url.fullmatch(link)
+            if (issue['team']['id'] != team or not UUID.fullmatch(ident) or ident.lower() in seen
+                    or not parsed or parsed[1].lower() != code.lower() or token in link or token in ident
+                    or not re.fullmatch(re.escape(team_key) + r'-[0-9]+', code, re.I | re.ASCII)):
+                raise Failure('api')
+            seen.add(ident.lower())
+            status = issue['state']['name']
+            if statuses and status not in statuses:
+                raise Failure('api')
+            items.append({'id': code, 'url': link, 'name': clean(issue['title']),
+                          'status': clean(status), 'statuses': [clean(status)],
+                          'labels': [clean(label['name']) for label in issue['labels']['nodes'][:10]]})
+        more = page['pageInfo']['hasNextPage']
+        if not more:
+            break
+        after = page['pageInfo']['endCursor']
+        if not isinstance(after, str) or not after or len(after) > 4096 or after in cursors:
+            raise Failure('api')
+        cursors.add(after)
+    if settings() != [statuses, labels]:
+        raise Failure('config-changed')
+    return {'items': items, 'more': more}
 
 
 def snapshot(url, token, filters, column, approval, authorized):
@@ -736,6 +827,10 @@ def main(args):
         raise Failure('unsupported')
     worker = Worker(Path.home())
     action, *params = args
+    if action == 'linear-preview':
+        path, key, url, ref, directory = params
+        connections = Path(directory) if directory else worker.home / '.config/herdr-app/taskboard/connections'
+        return linear_preview(path, key, url, ref, connections)
     if action == 'status':
         return worker.status(*params)
     if action == 'inbox':

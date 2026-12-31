@@ -6,8 +6,8 @@ const source = fs.readFileSync(new URL('../mods/task-board/main.js', import.meta
 const slice = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
 const helpers = slice('const SOURCE_ID =', 'const MONDAY_PREVIEW_ERRORS') +
   slice('function clockTime(', '// Tooltips are') + slice('function sourceIds(', 'function editSourceHeader(') + slice('function parseTasks(', '// Timestamped audit lines');
-const { parseTasks, suggestionBacklog, linkedTasks, remoteUrl, suggestionGroups } = new Function('URL', `${helpers}
-return { parseTasks, suggestionBacklog, linkedTasks, remoteUrl, suggestionGroups: ({${slice('  suggestionGroups(projects)', '  openSuggestionSource(project, source, cx)')}}).suggestionGroups };`)(URL);
+const { parseTasks, suggestionBacklog, linkedTasks, remoteUrl, suggestionGroups, suggestionUrl, trackerLinkKey, LINEAR_TEAM } = new Function('URL', `${helpers}
+return { parseTasks, suggestionBacklog, linkedTasks, remoteUrl, suggestionUrl, trackerLinkKey, LINEAR_TEAM, suggestionGroups: ({${slice('  suggestionGroups(projects)', '  openSuggestionSource(project, source, cx)')}}).suggestionGroups };`)(URL);
 const board = 'https://example.monday.com/boards/123';
 const url = `${board}/pulses/42`;
 
@@ -62,11 +62,11 @@ test('opening linked detail only asks the worker for its saved snapshot', () => 
 
 test('import does not write until the specific suggestion is confirmed and the full file still matches', async () => {
   const text = '# Tasks\n\n## Doing\n### Local\n- agent: keep\n';
-  const h = new Function('checking', 'MONDAY_BOARD', 'readTextFile', 'writeTextFile', 'sourceHeader', 'suggestionBacklog', 'parseTasks', 'setShared', 'exec', 'SUGGESTION_REMOTE_EDIT',
+  const h = new Function('checking', 'suggestionUrl', 'trackerLinkKey', 'readTextFile', 'writeTextFile', 'sourceHeader', 'suggestionBacklog', 'parseTasks', 'setShared', 'exec', 'SUGGESTION_REMOTE_EDIT',
     `return ({${slice('  addSuggestion(s, source, item, cx)', '  refreshLocalLinks(s, cx, sourceId)')}}).addSuggestion;`);
   const edits = [];
   const header = (value) => value.split('## ')[0];
-  const add = h(() => false, /^https:\/\/([^/]+)\/boards\/(\d+)$/, async () => text, async () => {}, header, suggestionBacklog, parseTasks, () => {}, async (_prog, args) => {
+  const add = h(() => false, suggestionUrl, trackerLinkKey, async () => text, async () => {}, header, suggestionBacklog, parseTasks, () => {}, async (_prog, args) => {
     edits.push(args); return {code: 1};
   }, 'script');
   const item = {id: '42', name: 'Remote title'};
@@ -89,7 +89,7 @@ test('import does not write until the specific suggestion is confirmed and the f
 test('confirmed import writes the selected column and analyzes only a new Doing task', async () => {
   const original = '# Tasks\n\n## Next\n\n### Existing\n';
   const header = (value) => value.split('## ')[0];
-  const h = new Function('checking', 'MONDAY_BOARD', 'readTextFile', 'writeTextFile', 'sourceHeader', 'suggestionBacklog', 'parseTasks', 'setShared',
+  const h = new Function('checking', 'suggestionUrl', 'trackerLinkKey', 'readTextFile', 'writeTextFile', 'sourceHeader', 'suggestionBacklog', 'parseTasks', 'setShared',
     `return ({${slice('  addSuggestion(s, source, item, cx)', '  refreshLocalLinks(s, cx, sourceId)')}}).addSuggestion;`);
   for (const col of ['Backlog', 'Next', 'Doing']) {
     let contents = original, work;
@@ -98,7 +98,7 @@ test('confirmed import writes the selected column and analyzes only a new Doing 
     const state = {path:'/repo/.tasks.md', header:header(contents), project:{root:'/repo'}, autoFetch:{}, approval:{item,col}};
     const remote = {id:'source', values:{source:board}};
     const cx = {notify() {}, spawn: (fn) => { work = fn(cx); }};
-    const add = h(() => false, /^https:\/\/([^/]+)\/boards\/(\d+)$/, async () => contents,
+    const add = h(() => false, suggestionUrl, trackerLinkKey, async () => contents,
       async (_path, next, expected) => { assert.equal(expected, contents); contents = next; }, header, suggestionBacklog, parseTasks, () => {});
     const owner = {spawnTaskAgent: async (...args) => { calls.push(args); return {ok:true}; }};
     add.call(owner, state, remote, item, cx);
@@ -155,4 +155,46 @@ test('Suggestions inbox groups sources by project and opens the selected source'
   assert.deepEqual(actions.slice(2).map(({label}) => label), ['Review · 2', 'Review · 1', 'Review · 1']);
   actions[3].action(null);
   assert.deepEqual(selected[0], [first, groups[1].source, null]);
+});
+
+test('Linear team URLs infer scope and deduplicate issue URLs with different slugs', () => {
+  const team = 'https://linear.app/demo-workspace/team/HD/all';
+  const issue = {id:'HD-42', url:'https://linear.app/demo-workspace/issue/HD-42/new-title', name:'New title'};
+  assert.deepEqual(LINEAR_TEAM.exec(team).slice(1), ['demo-workspace', 'HD']);
+  assert.equal(suggestionUrl(team, issue), issue.url);
+  assert.equal(suggestionUrl(team.replace('/HD/', '/OTHER/'), issue), null);
+  assert.equal(suggestionUrl(team.replace('demo-workspace', 'other'), issue), null);
+  assert.equal(LINEAR_TEAM.test(team + '?view=1'), false);
+  const text = '# Tasks\n## Done\n### Previous\n\nSee https://linear.app/demo-workspace/issue/HD-42/old-title.\n';
+  assert.equal(suggestionBacklog(text, issue.url, issue), null);
+  const [col] = parseTasks(suggestionBacklog('# Tasks\n', issue.url, issue, 'Next'));
+  assert.equal(col.name, 'Next');
+  assert.equal(col.tasks[0].meta['remote-provider'], 'linear');
+  assert.equal(col.tasks[0].meta['remote-id'], 'HD-42');
+  assert.equal(col.tasks[0].meta['remote-ref'], issue.url);
+});
+
+test('Linear Preview uses the saved source on the project machine and puts unlinked issues first', async () => {
+  const team = 'https://linear.app/demo-workspace/team/HD/all';
+  const source = {id:'web', values:{source:team, connection:`env-${'a'.repeat(64)}`}};
+  const linked = {id:'HD-42', url:'https://linear.app/demo-workspace/issue/HD-42/new-title'};
+  const todo = {id:'HD-43', url:'https://linear.app/demo-workspace/issue/HD-43/todo'};
+  const text = '# Tasks\n## Done\n### Previous\n- ref: https://linear.app/demo-workspace/issue/HD-42/old-title\n';
+  const run = new Function('MONDAY_BOARD', 'LINEAR_TEAM', 'checking', 'readTextFile', 'sourceHeader', 'parseTasks', 'linkedTasks', 'trackerLinkKey',
+    `return ({${slice('  previewSource(s, source, cx)', '  addSuggestion(s, source, item, cx)')}}).previewSource;`)(
+    /monday\.com/, LINEAR_TEAM, () => false, async () => text, () => '# Tasks', parseTasks, linkedTasks, trackerLinkKey);
+  let work;
+  const cx = {notify() {}, spawn(fn) { work = fn(cx); }};
+  const state = {path:'/repo/.tasks.md', header:'# Tasks', machine:'fixture'};
+  const owner = {async autoFetchRequest(...args) {
+    assert.deepEqual(args, ['fixture', 'linear-preview', [state.path, 'web', team, source.values.connection, '']]);
+    return {items:[linked, todo], more:true};
+  }};
+  run.call(owner, state, source, cx);
+  await work;
+  assert.equal(state.preview.provider, 'Linear');
+  assert.equal(state.preview.scanned, 2);
+  assert.equal(state.preview.linked, 1);
+  assert.deepEqual(state.preview.items.map((item) => [item.id, item.linked]), [['HD-43', undefined], ['HD-42', 'Previous']]);
+  assert.equal(state.preview.more, true);
 });

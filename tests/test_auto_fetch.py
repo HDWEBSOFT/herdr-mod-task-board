@@ -672,5 +672,80 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual(requests.request.call_args.args[:2], ('POST', '/v2'))
 
 
+class LinearPreviewTest(unittest.TestCase):
+    url = 'https://linear.app/demo-workspace/team/HD/all'
+    team = 'bdb2eda9-103c-4345-b655-5359884e0b27'
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name)
+        repo = root / 'repo'
+        repo.mkdir()
+        self.path = repo / '.tasks.md'
+        self.connections = root / 'connections'
+        env = root / 'linear.env'
+        w.atomic(env, f'LINEAR_API_KEY={TOKEN}\n'.encode())
+        self.ref = 'env-' + w.digest([str(self.path), 'linear', self.url, str(env)])
+        w.atomic(self.connections / (self.ref + '.json'), json.dumps({'environmentFile': str(env)}).encode())
+        self.text = (f'# Tasks\n- suggest-source-linear: {self.url}\n- suggest-connection-linear: {self.ref}\n'
+                     '- suggest-statuses-linear: Todo\n- suggest-labels-linear: Bug\n## Doing\n')
+        self.path.write_text(self.text)
+        self.scope = {'organization': {'urlKey': 'demo-workspace'}, 'teams': {'nodes': [{'id': self.team, 'key': 'HD'}]}}
+        self.issue = {'id': '14f66d00-4f1f-4dc2-baa1-6c7f308c339a', 'identifier': 'HD-42',
+                      'url': 'https://linear.app/demo-workspace/issue/HD-42/fix-login', 'title': f'Fix login {TOKEN}',
+                      'team': {'id': self.team}, 'state': {'name': 'Todo'}, 'labels': {'nodes': [{'name': 'Bug'}]}}
+        request = patch.object(w, 'graphql')
+        self.graphql = request.start()
+        self.addCleanup(request.stop)
+
+    def preview(self, url=None):
+        return w.main(['linear-preview', str(self.path), 'linear', url or self.url, self.ref, str(self.connections)])
+
+    def page(self, nodes, cursor=None):
+        return {'issues': {'nodes': nodes, 'pageInfo': {'hasNextPage': cursor is not None, 'endCursor': cursor}}}
+
+    def test_preview_verifies_scope_then_uses_exact_filters_and_bounded_pages(self):
+        self.graphql.side_effect = [self.scope, self.page([self.issue], 'a'), self.page([], 'b'), self.page([], 'c')]
+        result = self.preview()
+        self.assertTrue(result['more'])
+        self.assertEqual(result['items'][0]['id'], 'HD-42')
+        self.assertEqual(result['items'][0]['name'], 'Fix login [redacted]')
+        self.assertEqual(result['items'][0]['statuses'], ['Todo'])
+        self.assertEqual(self.graphql.call_count, 4)
+        first, *pages = [call.args for call in self.graphql.call_args_list]
+        self.assertEqual(first[:3], ('api.linear.app', '/graphql', TOKEN))
+        self.assertEqual(first[4], {'key': 'HD'})
+        for args, cursor in zip(pages, (None, 'a', 'b')):
+            self.assertEqual(args[4], {'filter': {'team': {'id': {'eq': self.team}},
+                                                 'state': {'name': {'in': ['Todo']}}, 'labels': {'some': {'name': {'in': ['Bug']}}}},
+                                       'after': cursor})
+        self.assertEqual(self.path.read_text(), self.text)
+
+    def test_wrong_workspace_or_inaccessible_team_never_reads_issues(self):
+        for scope, error in (({**self.scope, 'organization': {'urlKey': 'different'}}, 'linear-workspace'),
+                             ({**self.scope, 'teams': {'nodes': []}}, 'linear-team')):
+            self.graphql.reset_mock(return_value=True)
+            self.graphql.return_value = scope
+            with self.assertRaisesRegex(w.Failure, error):
+                self.preview()
+            self.graphql.assert_called_once()
+
+    def test_rejects_untrusted_source_and_cross_team_items(self):
+        for url in ('https://linear.app.evil.example/demo-workspace/team/HD/all', self.url + '?view=1'):
+            with self.assertRaisesRegex(w.Failure, 'invalid-source'):
+                self.preview(url)
+        self.graphql.assert_not_called()
+        self.graphql.side_effect = [self.scope, self.page([{**self.issue, 'team': {'id': 'other'}}])]
+        with self.assertRaisesRegex(w.Failure, 'api'):
+            self.preview()
+
+    def test_refuses_changed_source_before_contacting_linear(self):
+        self.path.write_text(self.text.replace(self.url, self.url.replace('HD/', 'OTHER/')))
+        with self.assertRaisesRegex(w.Failure, 'approval-changed'):
+            self.preview()
+        self.graphql.assert_not_called()
+
+
 if __name__ == '__main__':
     unittest.main()

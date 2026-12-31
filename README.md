@@ -201,6 +201,24 @@ the token directly to Monday in the authorization header, not through Herdr.
 Preview results only appear in the dialog. Preview never edits the tracker or
 Backlog and never installs or starts a scheduled job.
 
+### Preview a Linear team
+
+In Sources, paste `https://linear.app/<workspace>/team/<team-key>/all`. The
+form identifies the workspace and team from the link; you do not need a UUID
+or a Monday status column. Save a private Environment file outside the repo,
+owned by your account on the project machine (mode `600`), with one literal
+`LINEAR_API_KEY` entry. Use a key with only **Read** permission and restrict it
+to that team. Never enter the key in TaskBoard or `.tasks.md`.
+
+**Preview** verifies the key's workspace and team, then reads only matching
+issues from that team with Python 3.9+. **Statuses** and **Labels** use exact
+names (e.g. `Todo`). The preview reads up to three pages of 25 matching issues,
+shows up to 10 with unlinked issues first, and says if more matches remain.
+Existing issue links count even if their title slug changed. An explicit Add
+can create a local task with `remote-provider: linear`; Preview itself does
+not write anything or use AI. Linear has no Auto fetch, Run history or saved
+Suggestions yet.
+
 ### Auto fetch (opt-in)
 
 In **Setup → Auto fetch**, refresh the machine status, then confirm **Install**

@@ -68,7 +68,8 @@ Rules:
   Timestamps are local time `YYYY-MM-DD HH:mm`; `eta` is a point in time, not a duration.
 - **Linked tracker task**: optional `remote-provider`, `remote-id`,
   `remote-ref`, `remote-title`, `remote-status`, and `remote-synced-at` metadata.
-  `remote-ref` identifies the tracker item; `remote-id` is the code to copy.
+  `remote-ref` identifies the tracker item; `remote-id` is the code to copy
+  (for Linear, the issue identifier, e.g. `HD-123`).
   `remote-status` uses the tracker wording and never determines the local
   column. `remote-synced-at` is the ISO 8601 time of the saved read, not the
   item's modification time. `ref` is a general link; legacy links still open
